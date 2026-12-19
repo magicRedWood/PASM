@@ -5,7 +5,7 @@
 
 ## 目录
 
-- `Philosophy.md` —— 设计思想
+- `Philosophy.md` —— 设计思想与关键决策
 - `doc/PASM.ts` —— 机器模型与设计意图
 - `doc/PASM_spec.md` —— 语言规范（基本特征）
 - `doc/log.md` —— 发展日志（重要设想与事件）
