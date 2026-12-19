@@ -1,0 +1,4 @@
+main = macro_main.pasm
+output = macro_merged.pasm
+
+[module macro_lib.pasm]

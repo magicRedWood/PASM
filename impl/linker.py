@@ -15,6 +15,7 @@
 用法：python linker.py <PASMfile>
 """
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -71,6 +72,11 @@ def parse_ps(v: str) -> int:
     return int(v, 0)
 
 
+def scan_macro_names(src: str) -> set:
+    """轻量扫描源文件里的 @macro 名字（用于链接时先收集全部宏名）。"""
+    return set(re.findall(r'@macro\s+([A-Za-z_]\w*)', src))
+
+
 # ---------------------------------------------------------------------------
 # 2. unparse：AST -> PASM 文本（反向序列化）
 # ---------------------------------------------------------------------------
@@ -122,6 +128,9 @@ def unparse_stmt(s: Stmt) -> str:
         return f"CAS {fmt_region(ra)} {fmt_region(rb)} {fmt_region(rc)}"
     if k == "BARRIER":
         return "BARRIER"
+    if k == "BLOCK_CALL":
+        name, args = s.args
+        return f"@{name}({', '.join(str(a) for a in args)})"
     raise ValueError(f"unparse：未知语句 {k}")
 
 
@@ -207,15 +216,34 @@ def relocate_program(prog: Program, off: int) -> None:
 # ---------------------------------------------------------------------------
 def link(cfg: LinkConfig, base_dir: str = ".") -> Program:
     main_path = os.path.join(base_dir, cfg.main)
-    main_prog = pasm.Parser(pasm.lex(open(main_path, encoding="utf-8").read())).parse_program()
+    main_src = open(main_path, encoding="utf-8").read()
+    # 第一遍：收集所有文件的宏名（含冲突检测）
+    all_names = scan_macro_names(main_src)
+    for mfile, _toff, _aoff in cfg.modules:
+        m_src = open(os.path.join(base_dir, mfile), encoding="utf-8").read()
+        for n in scan_macro_names(m_src):
+            if n in all_names:
+                raise ValueError(f"链接冲突：宏 '{n}' 重复定义")
+            all_names.add(n)
+    # 第二遍：parse 主文件，注入全部宏名占位，使跨文件宏调用能被识别
+    parser = pasm.Parser(pasm.lex(main_src))
+    parser.blocks = {n: Block(n, [], [], []) for n in all_names}
+    main_prog = parser.parse_program()
+    main_beat_names = {b.name for b in main_prog.beats}
     for mfile, toff, aoff in cfg.modules:
         mpath = os.path.join(base_dir, mfile)
         mprog = pasm.Parser(pasm.lex(open(mpath, encoding="utf-8").read())).parse_program()
         # 地址重算：模块所有绝对地址加 addr_offset
         if aoff:
             relocate_program(mprog, aoff)
-        # 宏定义合并（同名冲突此处直接覆盖，原型不检查）
-        main_prog.blocks.update(mprog.blocks)
+        # 宏定义合并（覆盖占位）
+        for name, blk in mprog.blocks.items():
+            main_prog.blocks[name] = blk
+        # beat 名冲突检测
+        for b in mprog.beats:
+            if b.name in main_beat_names:
+                raise ValueError(f"链接冲突：beat '{b.name}' 在主文件与模块 '{mfile}' 中重名")
+            main_beat_names.add(b.name)
         # beat 拼接：模块第一个 beat 前加 time_offset 的 delay
         if mprog.beats:
             if toff:
