@@ -1,0 +1,111 @@
+(* ============================================================
+   PASM —— 并行汇编语言 文法（v2）
+
+   依据 doc/PASM.ts 更新，并保留最小图灵完备版的控制流指令。
+   存储模型：单一共享内存 SM（无 CPU 私有内存）。
+
+   记号约定：
+     { X }   零次或多次重复
+     [ X ]   可选
+     X | Y   交替
+     "t"     终结符字面量
+   ============================================================ *)
+
+<program>          ::= { <top-level> }
+
+<top-level>        ::= <file-annotation>
+                     | <delta-t-decl>
+                     | <delay-decl>
+                     | <block-def>
+                     | <beat-def>
+
+(* ---- 文件级标注：@@name(args)，修饰整个文件 ---- *)
+<file-annotation>  ::= "@@" IDENT [ "(" <arg-list> ")" ]
+
+(* ---- 节拍时间声明：delta_t=01.ms ---- *)
+<delta-t-decl>     ::= "delta_t" "=" INT "." IDENT
+
+(* ---- beat 间延时：delay x ps，x 为无符号 4 字节整数 ---- *)
+<delay-decl>       ::= "delay" <imm> "ps"
+
+(* ---- beat 定义：名字 / 冒号 / 结尾分号均可省略 ---- *)
+<beat-def>         ::= { <annotation> } "beat" [ IDENT ] [ ":" ] "{" { <beat-item> } "}" [ ";" ]
+<beat-item>        ::= <stmt>
+                     | "compute" "{" { <stmt> } "}"
+                     | "copy"    "{" { <stmt> } "}"
+                     | "io"      "{" { <stmt> } "}"
+
+<block-def>        ::= "@block" IDENT [ "(" <param-list> ")" ] "{" { <stmt> } "}"
+<param-list>       ::= IDENT { "," IDENT }
+
+<stmt>             ::= [ <annotation> ] <core-stmt>
+                     | <label-def>
+                     | <block-call>
+
+<annotation>       ::= "@" IDENT [ "(" <arg-list> ")" ]
+<arg-list>         ::= <arg> { "," <arg> }
+<arg>              ::= IDENT | INT | HEX | FLOAT | BOOL
+
+<core-stmt>        ::= <set-stmt>
+                     | <cp-stmt>
+                     | <op-stmt>
+                     | <parallel-stmt>
+                     | <reduce-stmt>
+                     | <jmp-stmt>
+                     | <branch-stmt>
+                     | <atomic-stmt>
+                     | <barrier-stmt>
+                     | <next-stmt>
+                     | <halt-stmt>
+
+(* ---- 数据搬运与常量 ---- *)
+<set-stmt>         ::= "set" "SM" "[" <imm> "]" <imm>
+<cp-stmt>          ::= "cp" <sm-region> <sm-region>
+
+(* ---- 标量运算：操作码为静态标识符 ---- *)
+<op-stmt>          ::= "OP" "[" IDENT [ <op-sig> ] "]"
+                        <sm-region> <sm-region> <sm-region>
+<op-sig>           ::= "(" <width> "," <width> "->" <width> ")"
+
+(* ---- 并行运算：对 count 个元素逐元素执行 ---- *)
+<parallel-stmt>    ::= "PARALLEL" ".OP" "["
+                         <par-sig> "," "count" "=" <imm> "]"
+                       <sm-region> <sm-region> <sm-region>
+<par-sig>          ::= IDENT "(" <width> "," <width> "->" <width> ")"
+
+(* ---- 归约运算：N 元素 → 1 标量，可带自定义初值 ---- *)
+<reduce-stmt>      ::= "REDUCE" ".OP" "["
+                         <reduce-sig> "," "count" "=" <imm> [ "," "init" "=" <imm> ] "]"
+                       <sm-region> <sm-region>
+<reduce-sig>       ::= IDENT "(" <width> "->" <width> ")"
+
+(* ---- 共享内存区域 ---- *)
+<sm-region>        ::= "SM" "[" "start" "=" <addr> "," "len" "=" <imm> "]"
+
+(* ---- 控制流（beat 内）---- *)
+<label-def>        ::= IDENT ":"
+<jmp-stmt>         ::= "JMP" IDENT
+<branch-stmt>      ::= ( "BNEZ" | "BEZ" ) <sm-region> IDENT
+
+(* ---- 原子与同步 ---- *)
+<atomic-stmt>      ::= "FAA" <sm-region> <sm-region>
+                     | "CAS" <sm-region> <sm-region> <sm-region>
+<barrier-stmt>     ::= "BARRIER"
+
+(* ---- beat 间控制 ---- *)
+<next-stmt>        ::= "NEXT" IDENT
+<halt-stmt>        ::= "HALT"
+
+(* ---- 词法 ---- *)
+<addr>             ::= <imm> | IDENT | <imm> "+" "self" | IDENT "+" "self"
+<block-call>       ::= "@" IDENT [ "(" <arg-list> ")" ]
+<imm>              ::= INT | HEX
+<width>            ::= "BYTE" | "WORD" | "DWORD" | "QWORD" | IDENT
+<int>              ::= DIGIT { DIGIT }
+<hex>              ::= "0x" HEXDIGIT { HEXDIGIT }
+<float>            ::= DIGIT { DIGIT } "." DIGIT { DIGIT }
+<ident>            ::= LETTER { LETTER | DIGIT | "_" }
+<bool>             ::= "true" | "false"
+
+(* ---- 注释：; 到行尾，词法层丢弃 ---- *)
+<comment>          ::= ";" { <any-char-except-newline> }
