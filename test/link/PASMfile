@@ -1,0 +1,6 @@
+main = main.pasm
+output = merged.pasm
+
+[module lib1.pasm]
+time_offset = 1500ps
+addr_offset = 0x10000
