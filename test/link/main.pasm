@@ -1,5 +1,5 @@
 @@inc_ver(1.0)
-delta_t=01.ms
+delta_t=1.us
 
 beat init {
     set SM[0] 10

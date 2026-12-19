@@ -7,7 +7,7 @@ PASM —— 并行汇编语言解释器（v2）
   * 并行指令    PARALLEL.OP[OP(w1,w2->wo),count=N] a b c
   * 标注语法    @name(args)（指令级）/ @@name(args)（文件级）
   * 分号注释    ; 到行尾
-  * 节拍声明    delta_t=<n>.<unit>
+  * 节拍声明    delta_t=1.<unit>（unit ∈ ps / ns / us，缺省 us）
   * beat 语法   beat[:]{...};  （名字 / 冒号 / 结尾分号均可省略）
   * 单一共享内存 SM（无 CPU 私有内存，核号仅通过 self 地址偏移表达）
 
@@ -25,6 +25,7 @@ WORD_MASK = (1 << WORD_BITS) - 1
 
 WIDTH_BITS = {"BYTE": 8, "WORD": 16, "DWORD": 32, "QWORD": 64, "F32": 32}
 WIDTH_MASK = {k: (1 << v) - 1 for k, v in WIDTH_BITS.items()}
+TICK_UNITS = {"ps", "ns", "us"}   # 节拍可选单位（确定性时间模型）
 
 # 一元操作码：读一个输入、写一个输出，采用二元形式 OP[op] src dst
 UNARY_OPS = {"ITOF", "FTOI", "NOT", "NEG", "ABS", "POPC", "CLZ"}
@@ -257,8 +258,7 @@ class Parser:
 
     def parse_delay(self) -> int:
         self.expect("ident", "delay")
-        x = self.parse_imm()
-        self.expect("ident", "ps")
+        x = self.parse_imm()   # 整数节拍数（相位偏移）
         return x
 
     def parse_block(self) -> Block:
@@ -323,6 +323,9 @@ class Parser:
         value = self.parse_imm()
         self.expect("punct", ".")
         unit = self.expect("ident").val
+        if value != 1 or unit not in TICK_UNITS:
+            raise SyntaxError(
+                f"line {self.toks[self.i - 1].line}: 节拍只能取 1ps / 1ns / 1us，got {value}.{unit}")
         return DeltaT(value, unit)
 
     def parse_beat(self, idx: int) -> Beat:
@@ -1141,7 +1144,7 @@ def main(argv: List[str]) -> int:
         print(f"delta_t = {m.prog.delta_t.value}.{m.prog.delta_t.unit}")
     for name, d in m.prog.delays:
         if d:
-            print(f"delay {d} ps -> beat '{name}'")
+            print(f"delay {d} -> beat '{name}'")
     for a in m.prog.file_annots:
         print(f"@@{a.name}({', '.join(map(str, a.args))})")
     print("SM[0..15] =", [m.rd_sm(i) for i in range(16)])

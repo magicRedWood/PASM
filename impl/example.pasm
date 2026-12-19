@@ -1,5 +1,5 @@
 @@inc_ver(1.0)
-delta_t=01.ms
+delta_t=1.us
 
 ; 演示 PASM v2 新特性：标注、注释、并行指令、beat 新语法（单一共享内存 SM）
 beat main {

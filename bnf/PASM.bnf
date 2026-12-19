@@ -22,11 +22,11 @@
 (* ---- 文件级标注：@@name(args)，修饰整个文件 ---- *)
 <file-annotation>  ::= "@@" IDENT [ "(" <arg-list> ")" ]
 
-(* ---- 节拍时间声明：delta_t=01.ms ---- *)
-<delta-t-decl>     ::= "delta_t" "=" INT "." IDENT
+(* ---- 节拍声明：delta_t=1.<unit>，unit ∈ ps/ns/us，缺省 us ---- *)
+<delta-t-decl>     ::= "delta_t" "=" "1" "." ( "ps" | "ns" | "us" )
 
-(* ---- beat 间延时：delay x ps，x 为无符号 4 字节整数 ---- *)
-<delay-decl>       ::= "delay" <imm> "ps"
+(* ---- beat 间相位偏移：delay x，x 为整数节拍数 ---- *)
+<delay-decl>       ::= "delay" <imm>
 
 (* ---- beat 定义：名字 / 冒号 / 结尾分号均可省略 ---- *)
 <beat-def>         ::= { <annotation> } "beat" [ IDENT ] [ ":" ] "{" { <beat-item> } "}" [ ";" ]

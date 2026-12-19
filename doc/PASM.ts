@@ -38,7 +38,7 @@ set SM[1024] 0x03
 内置的指令
 
 逐个节拍进行编程
-delta_t=01.ms
+delta_t=1.us
 beat:{
 set SM[1024] 0x01
 OP[ADD] SM[start=0x0110,len=1] SM[start=0x0111,len=1] SM[start=0x0112,len=1]

@@ -9,7 +9,7 @@
     output = merged.pasm
 
     [module lib1.pasm]
-    time_offset = 1500ps      ; 该模块 beat 起始时间整体偏移
+    time_offset = 1500        ; 该模块 beat 相位偏移（整数节拍数）
     addr_offset = 0x10000     ; 该模块所有 SM 地址整体偏移（重定位）
 
 用法：python linker.py <PASMfile>
@@ -54,7 +54,7 @@ def parse_linkfile(path: str) -> LinkConfig:
             elif k == "output":
                 cfg.output = v
             elif k == "time_offset" and cur is not None:
-                cfg.modules[-1][1] = parse_ps(v)
+                cfg.modules[-1][1] = int(v, 0)
             elif k == "addr_offset" and cur is not None:
                 cfg.modules[-1][2] = int(v, 0)
             else:
@@ -149,7 +149,7 @@ def unparse_program(prog: Program) -> str:
     for beat in prog.beats:
         d = delay_map.get(beat.name, 0)
         if d:
-            lines.append(f"delay {d} ps")
+            lines.append(f"delay {d}")
         lines.append(f"beat {beat.name} {{")
         for s in beat.stmts:
             lines.append("    " + unparse_stmt(s))

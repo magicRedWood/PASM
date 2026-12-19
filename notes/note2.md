@@ -85,7 +85,7 @@ beat name {
   含义为**相邻两个 beat 起始时间的间隔**。
   ```
   beat A { ... }
-  delay 500 ps      ; A 起始 → B 起始 = 500ps
+  delay 500         ; A 起始 → B 起始 = 500 节拍
   beat B { ... }
   ```
 - **指令耗时**：暂不精确规定，统一假定每条指令 100ps（beat 内部时序先不建模）。
@@ -130,7 +130,7 @@ main = main.pasm
 output = merged.pasm
 
 [module lib1.pasm]
-time_offset = 1500ps
+time_offset = 1500
 addr_offset = 0x10000
 ```
 
