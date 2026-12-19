@@ -26,6 +26,7 @@ WORD_MASK = (1 << WORD_BITS) - 1
 WIDTH_BITS = {"BYTE": 8, "WORD": 16, "DWORD": 32, "QWORD": 64, "F32": 32}
 WIDTH_MASK = {k: (1 << v) - 1 for k, v in WIDTH_BITS.items()}
 TICK_UNITS = {"ps", "ns", "us"}   # 节拍可选单位（确定性时间模型）
+PRIVATE_BASE = 0x100000           # 宏私有临时区起始地址（高地址区，避免与用户 SM 冲突）
 
 # 一元操作码：读一个输入、写一个输出，采用二元形式 OP[op] src dst
 UNARY_OPS = {"ITOF", "FTOI", "NOT", "NEG", "ABS", "POPC", "CLZ"}
@@ -165,6 +166,7 @@ class Block:
     params: List[str]       # 参数名（in + out，保持顺序）
     outs: List[str]         # 输出参数名
     stmts: List[Stmt]
+    privates: Dict[str, int] = field(default_factory=dict)  # 私有临时区名 -> size
 
 
 @dataclass
@@ -230,11 +232,11 @@ class Parser:
                 prog.beats.append(beat)
                 idx += 1
             elif t.kind == "punct" and t.val == "@":
-                # 区分 @block 定义与 @annot* beat 前缀标注
+                # 区分 @macro 定义与 @annot* beat 前缀标注
                 nxt = self.toks[self.i + 1]
-                if nxt.kind == "ident" and nxt.val == "block":
+                if nxt.kind == "ident" and nxt.val == "macro":
                     self.next()
-                    self.expect("ident", "block")
+                    self.expect("ident", "macro")
                     blk = self.parse_block()
                     self.blocks[blk.name] = blk
                 else:
@@ -262,7 +264,7 @@ class Parser:
         return x
 
     def parse_block(self) -> Block:
-        """解析块定义：name([in|out] params) { stmts }。"""
+        """解析宏定义：name([in|out] params) { [@private name=size] stmts }。"""
         name = self.expect("ident").val
         params: List[str] = []
         outs: List[str] = []
@@ -272,9 +274,21 @@ class Parser:
                 self.expect("punct", ")")
         self.expect("punct", "{")
         stmts: List[Stmt] = []
+        privates: Dict[str, int] = {}
         while not self.accept("punct", "}"):
+            # 私有临时区声明：@private name = size
+            if (self.peek().kind == "punct" and self.peek().val == "@"
+                    and self.toks[self.i + 1].kind == "ident"
+                    and self.toks[self.i + 1].val == "private"):
+                self.next()  # @
+                self.next()  # private
+                pname = self.expect("ident").val
+                self.expect("punct", "=")
+                psize = self.parse_imm()
+                privates[pname] = psize
+                continue
             stmts.append(self.parse_stmt())
-        return Block(name, params, outs, stmts)
+        return Block(name, params, outs, stmts, privates)
 
     def parse_params(self) -> Tuple[List[str], List[str]]:
         """解析块参数列表：[(in|out) name, ...]，返回 (参数名, 输出参数名)。"""
@@ -365,7 +379,7 @@ class Parser:
 
     # ---- 语句 ----
     def parse_stmt(self) -> Stmt:
-        # 块调用：@name(args)
+        # 宏调用：@name(args)
         if (self.peek().kind == "punct" and self.peek().val == "@"
                 and self.toks[self.i + 1].kind == "ident"
                 and self.toks[self.i + 1].val in self.blocks):
@@ -987,29 +1001,33 @@ def substitute_stmt(s: Stmt, mapping: Dict[str, int]) -> Stmt:
     return Stmt(s.kind, tuple(args), list(s.annots))
 
 
-def expand_stmt(s: Stmt, blocks: Dict[str, Block]) -> List[Stmt]:
-    """展开块调用（递归处理嵌套调用）。"""
+def expand_stmt(s: Stmt, blocks: Dict[str, Block], cursor: List[int]) -> List[Stmt]:
+    """展开宏调用（递归处理嵌套调用）；cursor 是私有区地址分配游标。"""
     if s.kind == "BLOCK_CALL":
         name, args = s.args
         if name not in blocks:
-            raise ValueError(f"未定义的块 {name!r}")
+            raise ValueError(f"未定义的宏 {name!r}")
         block = blocks[name]
         if len(args) != len(block.params):
-            raise ValueError(f"块 {name} 需要 {len(block.params)} 个参数，给了 {len(args)} 个")
+            raise ValueError(f"宏 {name} 需要 {len(block.params)} 个参数，给了 {len(args)} 个")
         mapping = dict(zip(block.params, args))
+        for pname, psize in block.privates.items():
+            mapping[pname] = cursor[0]
+            cursor[0] += psize
         result: List[Stmt] = []
         for bs in block.stmts:
-            result.extend(expand_stmt(substitute_stmt(bs, mapping), blocks))
+            result.extend(expand_stmt(substitute_stmt(bs, mapping), blocks, cursor))
         return result
     return [s]
 
 
 def expand_blocks(prog: Program) -> None:
-    """把各 beat 里的块调用内联展开。"""
+    """把各 beat 里的宏调用内联展开。"""
+    cursor = [PRIVATE_BASE]
     for beat in prog.beats:
-        beat.stmts = [x for s in beat.stmts for x in expand_stmt(s, prog.blocks)]
-        beat.copy_stmts = [x for s in beat.copy_stmts for x in expand_stmt(s, prog.blocks)]
-        beat.io_stmts = [x for s in beat.io_stmts for x in expand_stmt(s, prog.blocks)]
+        beat.stmts = [x for s in beat.stmts for x in expand_stmt(s, prog.blocks, cursor)]
+        beat.copy_stmts = [x for s in beat.copy_stmts for x in expand_stmt(s, prog.blocks, cursor)]
+        beat.io_stmts = [x for s in beat.io_stmts for x in expand_stmt(s, prog.blocks, cursor)]
 
 
 def block_reads_writes(s: Stmt) -> Tuple[List[Region], List[Region]]:
@@ -1045,28 +1063,29 @@ def block_reads_writes(s: Stmt) -> Tuple[List[Region], List[Region]]:
 
 
 def check_block_purity(block: Block) -> List[str]:
-    """检查块是否符合纯函数规则（in/out 方向 + 禁止硬编码 SM 地址）。"""
+    """检查宏是否符合纯函数规则（in/out 方向 + 禁止硬编码 SM 地址 + 私有区豁免）。"""
     errors: List[str] = []
     out_params = set(block.outs)
     in_params = set(block.params) - out_params
+    private_names = set(block.privates.keys())
     for s in block.stmts:
         reads, writes = block_reads_writes(s)
         # 规则 3：禁止硬编码全局 SM 地址
         for r in reads + writes:
             if isinstance(r.start, int):
                 errors.append(
-                    f"块 '{block.name}': 硬编码 SM 地址 SM[{r.start}]，应通过参数"
+                    f"宏 '{block.name}': 硬编码 SM 地址 SM[{r.start}]，应通过参数"
                 )
         # 规则 1：写 SM 的参数必须是 out，读 SM 的参数必须是 in
         for r in writes:
-            if isinstance(r.start, str) and r.start not in out_params:
+            if isinstance(r.start, str) and r.start not in private_names and r.start not in out_params:
                 errors.append(
-                    f"块 '{block.name}': 写参数 '{r.start}'，但它不是 out 参数"
+                    f"宏 '{block.name}': 写参数 '{r.start}'，但它不是 out 参数"
                 )
         for r in reads:
-            if isinstance(r.start, str) and r.start not in in_params:
+            if isinstance(r.start, str) and r.start not in private_names and r.start not in in_params:
                 errors.append(
-                    f"块 '{block.name}': 读参数 '{r.start}'，但它不是 in 参数"
+                    f"宏 '{block.name}': 读参数 '{r.start}'，但它不是 in 参数"
                 )
     return errors
 

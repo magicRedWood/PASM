@@ -138,14 +138,16 @@ beat {
 - `self` 只出现在地址表达式 `start=基址+self` 中，让每个核读写自己的数据；
 - 加载期把含 self 的指令展开为具体核号指令（核 0..N-1），再执行写独占检查。
 
-### 4.8 宏指令 `@block`
+### 4.8 宏指令 `@macro`
 
-用 `@block` 定义可复用的**宏指令**（纯函数）——从一个内存区到另一个内存区的映射，配合 `self`
+用 `@macro` 定义可复用的**宏指令**（纯函数）——从一个内存区到另一个内存区的映射，配合 `self`
 表达数据并行：
 
 ```
-@block add_step(in a, in b, out c) {
-    OP[ADD] SM[start=a+self,len=1] SM[start=b+self,len=1] SM[start=c+self,len=1]
+@macro add_step(in a, in b, out c) {
+    @private tmp = 1
+    OP[ADD] SM[start=a+self,len=1] SM[start=b+self,len=1] SM[start=tmp+self,len=1]
+    cp SM[start=tmp+self,len=1] SM[start=c+self,len=1]
 }
 
 beat {
@@ -156,11 +158,13 @@ beat {
 - 宏参数可出现在地址表达式（`start=参数` 或 `start=参数+self`）；
 - 宏调用 `@name(args)` 在加载期内联展开，实参替换形参，支持嵌套调用；
 - 宏定义需在使用之前。
+- **私有临时区 `@private name = size`**：宏体可声明私有临时区（既读又写），
+  每次宏调用展开时分配独立地址（从高地址区递增），不同调用互不冲突。
 
 参数用 `in` / `out` 区分方向（省略默认 `in`）。宏指令遵守两条规则：
 
 1. **输入输出只通过参数地址**：宏只读 `in` 参数指定的源区、只写 `out` 参数指定的目标区；
-2. **禁止硬编码全局 SM 地址**：宏体所有 SM 访问走参数（+self）。
+2. **禁止硬编码全局 SM 地址**：宏体所有 SM 访问走参数（+self）或 `@private` 私有区。
 
 ## 5. 标注语法
 

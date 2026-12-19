@@ -16,7 +16,13 @@ python impl/pasm.py sample/matmul.pasm
 
 期望输出 `C[20..23] = [19, 22, 43, 50]`（即 `[[19,22],[43,50]]`）。
 
-## matmul_macro.pasm —— 矩阵乘法（@block 宏复用）
+## matmul_macro.pasm —— 矩阵乘法（@macro 宏 + @private 私有区）
 
-把「逐元素乘」封装成 `@block` 宏。注释里点出一个设计现状：`@private` 私有临时区
-未落地前，宏无法封装「既读又写的临时区」（写独占禁止 in-place），故归约仍由调用者做。
+用 `@macro dot` 封装完整「点积」（逐元素乘 + 归约），中间乘积用 `@private` 私有临时区——
+私有区既读又写，每次宏调用展开时分配独立地址、互不冲突。这是 `@private` 落地后的标准写法。
+
+```console
+python impl/pasm.py sample/matmul_macro.pasm
+```
+
+期望输出同上 `C[20..23] = [19, 22, 43, 50]`。

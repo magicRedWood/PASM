@@ -35,7 +35,8 @@
                      | "copy"    "{" { <stmt> } "}"
                      | "io"      "{" { <stmt> } "}"
 
-<block-def>        ::= "@block" IDENT [ "(" <param-list> ")" ] "{" { <stmt> } "}"
+<block-def>        ::= "@macro" IDENT [ "(" <param-list> ")" ] "{" { <private-decl> } { <stmt> } "}"
+<private-decl>     ::= "@private" IDENT "=" <imm>
 <param-list>       ::= IDENT { "," IDENT }
 
 <stmt>             ::= [ <annotation> ] <core-stmt>

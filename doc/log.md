@@ -292,3 +292,12 @@ PASM 定位为并行汇编语言，作为中间层 / 目标层语言，便于进
 - issue04（部分）delay：`delay <uint32> ps` 声明相邻 beat 起始时间间隔，`impl/test_delay.py` 通过；
 - 文档同步：`bnf/PASM.bnf`（op-sig / beat-item / delay-decl）、`PASM_spec.md`（§4.3 位宽、§7.1 SubBeat、§7.2 delay）；
 - 待办：issue04 链接器（多文件合并 + `@private` 地址重算 + 时间偏移），存储区方案待评审后实现；节拍融合仍 TODO。
+
+### `@block` 改名 `@macro` + 实现 `@private` 私有临时区
+- 关键字 `@block` 改名 `@macro`，含义与处理方式不变；
+- 实现 `@private name = size`：宏体可声明私有临时区（既读又写），每次宏调用展开时从高地址区
+  （`PRIVATE_BASE`）递增分配独立地址，不同调用互不冲突；
+- 纯度检查豁免私有区（既非 in 也非 out，可读写）；
+- 用例：`sample/matmul_macro.pasm` 用 `@macro dot` + `@private prod` 封装完整「乘+归约」点积；
+- 文档同步：`bnf/PASM.bnf`（block-def 改 @macro + private-decl）、`PASM_spec.md`（§4.8）、
+  `Philosophy.md`、`note2.md`、`linker.py` unparse。

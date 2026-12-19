@@ -139,7 +139,9 @@ def unparse_program(prog: Program) -> str:
                 param_strs.append(f"out {p}")
             else:
                 param_strs.append(p)
-        lines.append(f"@block {name}({', '.join(param_strs)}) {{")
+        lines.append(f"@macro {name}({', '.join(param_strs)}) {{")
+        for pname, psize in block.privates.items():
+            lines.append(f"    @private {pname} = {psize}")
         for s in block.stmts:
             lines.append("    " + unparse_stmt(s))
         lines.append("}")
