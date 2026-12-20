@@ -158,6 +158,11 @@ def unparse_program(prog: Program) -> str:
         if csu.task_tick_count:
             lines.append(f"@task_tick_count({csu.task_tick_count})")
         lines.append(f"csu {csu.name} {{")
+        # in/out 声明：服务契约的输入/输出存储块接口（先于语句输出）
+        if csu.inputs:
+            lines.append("    in { " + " ".join(fmt_region(r) for r in csu.inputs) + " }")
+        if csu.outputs:
+            lines.append("    out { " + " ".join(fmt_region(r) for r in csu.outputs) + " }")
         for s in csu.stmts:
             lines.append("    " + unparse_stmt(s))
         if csu.copy_stmts:
@@ -205,6 +210,9 @@ def relocate_program(prog: Program, off: int) -> None:
             lst = getattr(csu, attr)
             for i, s in enumerate(lst):
                 lst[i] = relocate_stmt(s, off)
+        # in/out 声明的存储块地址同样重定位（符号名不重定位，与语句一致）
+        csu.inputs = [relocate_region(r, off) for r in csu.inputs]
+        csu.outputs = [relocate_region(r, off) for r in csu.outputs]
     for block in prog.blocks.values():
         for i, s in enumerate(block.stmts):
             block.stmts[i] = relocate_stmt(s, off)

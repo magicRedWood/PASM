@@ -3,12 +3,12 @@
 参考解释器：执行 pasm.module IR，补齐执行语义（spec 差异 3）。
 
 移植 impl/pasm.py 的 Machine 执行逻辑到 Operation 层：
-  - 内存模型：SM（全局 dict）+ CPU 核各带私有 M（dict）
-  - csu 顺序执行，csu 内指令按 pc 顺序（JMP/BNEZ/BEZ 跳转）
-  - 运算单元 do_op 与 pasm.py 逐行一致（整数 / 浮点 f32 / 位运算）
+  - 内存模型：单一共享内存 SM（全局 dict），无 CPU 私有内存
+  - csu 顺序执行，csu 内按 compute → copy → io 三个子块顺序执行（JMP/BNEZ/BEZ 跳转）
+  - 运算单元 do_op 与 pasm.py 逐行一致（整数 / 浮点 f32 / 位运算，按位宽签名 mask）
 
 执行前做两个 lowering pass（对应原始 pasm.py 的 expand_blocks / expand_self）：
-  - inline_calls ：pasm.call 内联展开（块参数替换为实参）
+  - inline_calls ：pasm.call 内联展开（宏参数替换为实参，@private 分配独立地址）
   - expand_self ：self 核号参数化展开为每条核一份
 
 运行：python interpreter.py <file.pasm>
@@ -20,12 +20,15 @@ from typing import Any, Dict, List, Optional
 
 from ir import Operation, RegionAttr
 from parser import parse
-from checker import module_ops, csu_ops, block_ops
+from checker import module_ops
+from pasm_dialect import csu_units, macro_ops
 
 
 WORD_BITS = 32
 WORD_MASK = (1 << WORD_BITS) - 1
 WIDTH_BITS = {"BYTE": 8, "WORD": 16, "DWORD": 32, "QWORD": 64, "F32": 32}
+WIDTH_MASK = {k: (1 << v) - 1 for k, v in WIDTH_BITS.items()}
+PRIVATE_BASE = 0x100000   # 宏私有临时区起始地址（与 impl/pasm.py 一致）
 FLOAT_IDENTITY = {"FSUM": 0x00000000, "FPROD": 0x3F800000,
                   "FMIN": 0x7F800000, "FMAX": 0xFF800000}
 
@@ -62,38 +65,46 @@ def _substitute_op(op: Operation, mapping: Dict[str, Any]) -> Operation:
 
 
 def inline_calls(module_op: Operation) -> Operation:
-    """把各 csu 里的 pasm.call 内联展开（递归处理嵌套调用）。"""
-    blocks = {op.attr_value("name"): op for op in module_ops(module_op) if op.name == "pasm.block"}
+    """把各 csu 里的 pasm.call 内联展开（递归处理嵌套调用 + @private 分配）。"""
+    macros = {op.attr_value("name"): op for op in module_ops(module_op) if op.name == "pasm.macro"}
 
-    def expand(op: Operation) -> List[Operation]:
+    def expand(op: Operation, cursor: List[int]) -> List[Operation]:
         if op.name == "pasm.call":
             name = op.attr_value("name")
             args = op.get_attr("args")
-            if name not in blocks:
-                raise ValueError(f"未定义的块 {name!r}")
-            block = blocks[name]
-            params = [e.value for e in block.attrs["params"].elements]
+            if name not in macros:
+                raise ValueError(f"未定义的宏 {name!r}")
+            macro = macros[name]
+            params = [e.value for e in macro.attrs["params"].elements]
             if len(args) != len(params):
-                raise ValueError(f"块 {name} 需要 {len(params)} 个参数，给了 {len(args)} 个")
+                raise ValueError(f"宏 {name} 需要 {len(params)} 个参数，给了 {len(args)} 个")
             mapping = dict(zip(params, args))
+            privates = macro.get_attr("privates") or {}
+            for pname, psize in privates.items():
+                mapping[pname] = cursor[0]
+                cursor[0] += psize
             result: List[Operation] = []
-            for bop in block_ops(block):
-                result.extend(expand(_substitute_op(bop, mapping)))
+            for bop in macro_ops(macro):
+                result.extend(expand(_substitute_op(bop, mapping), cursor))
             return result
         return [op]
 
     from ir import make_region
     rebuilt = Operation("pasm.module", attrs=dict(module_op.attrs))
     rebuilt.regions = [make_region([])]
+    cursor = [PRIVATE_BASE]  # 私有区地址分配游标（跨所有宏调用共享，保证不重叠）
     for op in module_ops(module_op):
         if op.name == "pasm.csu":
             new_csu = Operation("pasm.csu", attrs=dict(op.attrs))
-            new_ops = []
-            for bop in csu_ops(op):
-                new_ops.extend(expand(bop))
-            new_csu.regions = [make_region(new_ops)]
+            new_regions = []
+            for region in op.regions:
+                new_ops = []
+                for bop in region.body.operations:
+                    new_ops.extend(expand(bop, cursor))
+                new_regions.append(make_region(new_ops))
+            new_csu.regions = new_regions
             rebuilt.regions[0].body.append(new_csu)
-        elif op.name == "pasm.block":
+        elif op.name == "pasm.macro":
             rebuilt.regions[0].body.append(op)
     return rebuilt
 
@@ -107,12 +118,7 @@ def _expand_region(r: RegionAttr, k: int) -> RegionAttr:
 
 
 def _has_self(op: Operation) -> bool:
-    for v in op.attrs.values():
-        if isinstance(v, RegionAttr) and v.self_off:
-            return True
-    if op.attr_value("cpu", None) == "self":
-        return True
-    return False
+    return any(isinstance(v, RegionAttr) and v.self_off for v in op.attrs.values())
 
 
 def _expand_op(op: Operation, k: int) -> Operation:
@@ -120,34 +126,36 @@ def _expand_op(op: Operation, k: int) -> Operation:
     for key, v in new_attrs.items():
         if isinstance(v, RegionAttr):
             new_attrs[key] = _expand_region(v, k)
-    if new_attrs.get("cpu") == "self":
-        new_attrs["cpu"] = k
     return Operation(op.name, attrs=new_attrs)
 
 
 def expand_self(module_op: Operation, num_cores: Optional[int]) -> Operation:
-    """把含 self 的指令展开为每条核一份。"""
+    """把含 self 的指令展开为每条核一份（就地展开到各 csu 的三个子块）。"""
     from ir import make_region
     if num_cores is None:
         for op in module_ops(module_op):
             if op.name == "pasm.csu":
-                for bop in csu_ops(op):
-                    if _has_self(bop):
-                        raise ValueError("使用了 self 但未声明 @@cores(N)")
+                for unit in csu_units(op):
+                    for bop in unit:
+                        if _has_self(bop):
+                            raise ValueError("使用了 self 但未声明 @@cores(N)")
         return module_op
     rebuilt = Operation("pasm.module", attrs=dict(module_op.attrs))
     rebuilt.regions = [make_region([])]
     for op in module_ops(module_op):
         if op.name == "pasm.csu":
             new_csu = Operation("pasm.csu", attrs=dict(op.attrs))
-            new_ops = []
-            for bop in csu_ops(op):
-                if _has_self(bop):
-                    for k in range(num_cores):
-                        new_ops.append(_expand_op(bop, k))
-                else:
-                    new_ops.append(bop)
-            new_csu.regions = [make_region(new_ops)]
+            new_regions = []
+            for region in op.regions:
+                new_ops = []
+                for bop in region.body.operations:
+                    if _has_self(bop):
+                        for k in range(num_cores):
+                            new_ops.append(_expand_op(bop, k))
+                    else:
+                        new_ops.append(bop)
+                new_regions.append(make_region(new_ops))
+            new_csu.regions = new_regions
             rebuilt.regions[0].body.append(new_csu)
         else:
             rebuilt.regions[0].body.append(op)
@@ -252,7 +260,7 @@ class Interpreter:
 
     def run_csu(self, name: str) -> Optional[str]:
         csu = self.csus[name]
-        ops = csu_ops(csu)
+        ops = [op for unit in csu_units(csu) for op in unit]  # compute + copy + io 顺序拼接
         labels = csu.get_attr("labels") or {}
         pc = 0
         next_csu: Optional[str] = None
@@ -271,15 +279,26 @@ class Interpreter:
                 self.write_region(dst, self.read_region(src))
             elif opn == "pasm.op":
                 op_name = op.attr_value("opcode")
-                if "c" in op.attrs:
+                if "c" in op.attrs:  # 二元：a op b -> c，位宽签名 w1,w2->wo
                     a = op.attrs["a"]; b = op.attrs["b"]; c = op.attrs["c"]
-                    va = self.read_region(a); vb = self.read_region(b)
-                    vc = [self.do_op(op_name, va[i], vb[i]) for i in range(c.length)]
+                    w1 = op.attr_value("w1", "DWORD")
+                    w2 = op.attr_value("w2", "DWORD")
+                    wo = op.attr_value("wo", "DWORD")
+                    mi1 = WIDTH_MASK.get(w1.upper(), WORD_MASK)
+                    mi2 = WIDTH_MASK.get(w2.upper(), WORD_MASK)
+                    mo = WIDTH_MASK.get(wo.upper(), WORD_MASK)
+                    va = [v & mi1 for v in self.read_region(a)]
+                    vb = [v & mi2 for v in self.read_region(b)]
+                    vc = [self.do_op(op_name, va[i], vb[i]) & mo for i in range(c.length)]
                     self.write_region(c, vc)
-                else:
+                else:  # 一元：op src -> dst，位宽签名 win->wo
                     src = op.attrs["src"]; dst = op.attrs["dst"]
-                    v = self.read_region(src)[0]
-                    self.write_region(dst, [self.do_op(op_name, v, 0)])
+                    win = op.attr_value("win", "DWORD")
+                    wo = op.attr_value("wo", "DWORD")
+                    mi = WIDTH_MASK.get(win.upper(), WORD_MASK)
+                    mo = WIDTH_MASK.get(wo.upper(), WORD_MASK)
+                    v = self.read_region(src)[0] & mi
+                    self.write_region(dst, [self.do_op(op_name, v, 0) & mo])
             elif opn == "pasm.parallel":
                 opname = op.attr_value("opname")
                 wo = op.attr_value("wo")
@@ -351,15 +370,23 @@ class Interpreter:
 
 
 def run_src(src: str) -> Interpreter:
-    """解析 + 检查 + 展开 + 执行，返回解释器。"""
-    from checker import verify
+    """解析 + 检查 + 展开 + 执行，返回解释器。
+
+    检查分两个阶段（对齐 impl/pasm.py 的 load()）：
+      - 展开前：@macro 纯度检查（此时私有区 / 参数仍是符号名）；
+      - 展开后：写独占 + @order_auto 检查（宏调用已内联、self 已具体化）。
+    """
+    from checker import verify_macro_purity, verify_order_auto, verify_write_exclusive
     module = parse(src)
-    errors = verify(module)
+    errors = verify_macro_purity(module)
     if errors:
         raise RuntimeError("验证失败:\n  " + "\n  ".join(errors))
     cores = module.attr_value("cores", None)
     module = inline_calls(module)
     module = expand_self(module, cores)
+    errors = verify_write_exclusive(module) + verify_order_auto(module)
+    if errors:
+        raise RuntimeError("验证失败:\n  " + "\n  ".join(errors))
     interp = Interpreter(module)
     interp.run()
     return interp

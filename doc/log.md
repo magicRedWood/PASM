@@ -330,3 +330,26 @@ PASM 定位为并行汇编语言，作为中间层 / 目标层语言，便于进
   测试 `impl/test_analysis.py`；
 - 文档同步：`bnf/PASM.bnf`（csu-def 后置标注）、`PASM_spec.md`（§7.3 / §11）、`Philosophy.md`（决策 7）；
 - 测试：`impl/` 6 个测试 + `MLIRPASM/` 2 个测试 + 链接器合并 全部通过。
+
+### CSU 服务契约接口 in/out 存储块声明
+- 新增 CSU 的 **`in` / `out` 声明**：显式列出服务消费（输入）/ 产出（输出）的 SM 存储块，
+  把 §7.2 里「输入 @ 时隙 1、输出 @ 时隙 N」的隐含接口落实为显式存储块列表（对齐 note1 issue02/04）；
+- 代码：`impl/pasm.py`（`CSU.inputs` / `CSU.outputs` / `_parse_csu_statements` 解析 in/out）、
+  `impl/linker.py`（unparse 输出 in/out、`relocate_program` 重定位 in/out 地址）；
+- 测试：`test_csu.py` 追加 in/out 解析 / +self / 链接往返 / 重定位 用例；
+- 文档同步：`bnf/PASM.bnf`（csu-item 增 in/out）、`PASM_spec.md`（§7.4）。
+
+### MLIRPASM 平行实现同步至与 impl/pasm.py 一致
+- 补齐 `MLIRPASM/` 与主实现的语言特性差距（承接上一节 in/out 待办，并顺带补上此前未同步的项）：
+  去 `CPU[k]` 前缀、OP 位宽签名 `OP[op(w1,w2->wo)]` / `OP[op(win->wo)]`、`@block` 改名 `@macro`、
+  `@private` 私有临时区、`compute/copy/io` 三个子块、`in/out` 存储块声明；
+- `parser.py`：`parse_op_family` / `parse_cpu` 删除，`parse_op_tail` 增可选位宽签名，
+  `parse_csu` 三分子块 + in/out，`parse_block`→`parse_macro` + `@private`；
+- `pasm_dialect.py`：`pasm.csu` 建模为三个 region（compute/copy/io），`pasm.macro` 增 `privates`，
+  `write_sm_region` 豁免原子/同步/控制流/宏调用，新增 `csu_units` / `macro_ops`；
+- `checker.py`：写独占 / `@order_auto` 下放到子块内，`@macro` 纯度检查私有区豁免；
+- `interpreter.py`：子块按 compute→copy→io 顺序执行、位宽签名 mask、`@private` 分配独立地址；
+  `run_src` 改两阶段检查（展开前宏纯度、展开后写独占 + order_auto），对齐 `impl/pasm.py` 的 `load()`；
+- 测试：`test_mlir_pasm.py` 17/17、`test_interpreter.py` 10/10 通过；
+  `MLIRPASM/interpreter.py` 跑 `impl/example.pasm` / `example_orderauto.pasm` / `sample/matmul_macro.pasm`
+  输出与 `impl/pasm.py` 逐字节一致。

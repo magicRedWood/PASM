@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""@task_tick_count 服务契约测试：CSU 完成服务的时间（task_period）。"""
+"""CSU 服务契约测试：@task_tick_count / @start_at_offset / in-out 声明。"""
 import sys
 
 sys.path.insert(0, ".")
 import pasm
+import linker
 
 
 # 1. @task_tick_count(N) 标注在 CSU 上，解析为 task_tick_count 字段
@@ -83,4 +84,64 @@ assert c.task_tick_count == 100
 assert c.start_at_offset == 50
 assert c.task_period() == 100 and c.start_offset() == 50
 
-print("task_tick_count / start_at_offset 测试通过")
+# 9. in/out 声明：服务契约的输入/输出存储块接口
+m = pasm.load("""
+csu E {
+    in { SM[start=0,len=4] SM[start=8,len=2] }
+    out { SM[start=16,len=4] }
+    set SM[0] 1
+}
+""")
+m.run()
+c = m.prog.csus[0]
+assert len(c.inputs) == 2 and len(c.outputs) == 1
+assert c.inputs[0].start == 0 and c.inputs[0].length == 4
+assert c.inputs[1].start == 8 and c.inputs[1].length == 2
+assert c.outputs[0].start == 16 and c.outputs[0].length == 4
+print("inputs =", [(r.start, r.length) for r in c.inputs])
+print("outputs =", [(r.start, r.length) for r in c.outputs])
+
+# 10. in/out 是纯接口声明，不改变执行语义
+assert m.rd_sm(0) == 1
+
+# 11. +self 核号偏移在 in/out 声明中同样支持
+m = pasm.load("""
+csu F {
+    in { SM[start=0+self,len=4] }
+    set SM[0] 2
+}
+""")
+m.run()
+r = m.prog.csus[0].inputs[0]
+assert r.self_off is True and r.start == 0
+print("input self_off =", r.self_off)
+
+# 12. 链接往返：unparse -> reparse 保留 in/out 声明
+m = pasm.load("""
+csu G {
+    in { SM[start=0,len=4] }
+    out { SM[start=8+self,len=4] }
+    set SM[0] 3
+}
+""")
+src = linker.unparse_program(m.prog)
+m2 = pasm.load(src)
+c2 = m2.prog.csus[0]
+assert len(c2.inputs) == 1 and c2.inputs[0].start == 0
+assert len(c2.outputs) == 1 and c2.outputs[0].self_off is True
+
+# 13. 重定位：in/out 声明地址随 addr_offset 平移
+m = pasm.load("""
+csu H {
+    in { SM[start=0,len=4] }
+    out { SM[start=8,len=4] }
+    set SM[0] 4
+}
+""")
+linker.relocate_program(m.prog, 0x10000)
+c = m.prog.csus[0]
+assert c.inputs[0].start == 0x10000
+assert c.outputs[0].start == 0x10008
+print("relocated input =", c.inputs[0].start, "output =", c.outputs[0].start)
+
+print("task_tick_count / start_at_offset / in-out 声明 测试通过")

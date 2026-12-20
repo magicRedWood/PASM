@@ -7,16 +7,17 @@ PASM dialect：op 定义、构造辅助、读写区域提取。
   PASM 语句          →  pasm dialect op
   set SM[a] v        →  pasm.set {target, value}
   cp src dst         →  pasm.cp {src, dst}
-  CPU[k].OP[...]     →  pasm.op {cpu, opcode, a, b, c}     (二元)
-                      →  pasm.op {cpu, opcode, src, dst}   (一元)
-  PARALLEL.OP        →  pasm.parallel {cpu, opname, w1, w2, wo, count, a, b, c}
-  REDUCE.OP          →  pasm.reduce {cpu, opname, win, wacc, count, init, src, dst}
+  OP[op] a b c       →  pasm.op {opcode, w1, w2, wo, a, b, c}   (二元)
+  OP[op] src dst     →  pasm.op {opcode, win, wo, src, dst}     (一元)
+  PARALLEL.OP        →  pasm.parallel {opname, w1, w2, wo, count, a, b, c}
+  REDUCE.OP          →  pasm.reduce {opname, win, wacc, count, init, src, dst}
   JMP / BEZ / BNEZ   →  pasm.jmp / pasm.bez / pasm.bnez {label, ...}
   FAA / CAS          →  pasm.faa / pasm.cas
   BARRIER            →  pasm.barrier
   NEXT / HALT        →  pasm.next / pasm.halt
-  csu {...}         →  pasm.csu {name, order_auto} (region)
-  @block name(...)   →  pasm.block {name, params, outs} (function-like region)
+  csu {...}         →  pasm.csu {name, order_auto, task_tick_count, start_at_offset,
+                                  inputs, outputs}（三个 region：compute/copy/io）
+  @macro name(...)   →  pasm.macro {name, params, outs, privates} (function-like region)
   @name(args)        →  pasm.call {name, args}
 """
 
@@ -76,19 +77,25 @@ def op_reads_writes(op: Operation) -> Tuple[List[RegionAttr], List[RegionAttr]]:
     elif name == "pasm.reduce":
         reads.append(op.attrs["src"])
         writes.append(op.attrs["dst"])
-    elif name in ("pasm.faa", "pasm.cas"):
-        # 原子原语：读写同一区域（简化建模为读+写）
-        reads.append(op.attrs["r1"])
-        writes.append(op.attrs["r1"])
+    # pasm.faa / pasm.cas / 控制流 / 同步不在此建模读写（与 impl/pasm.py 的
+    # stmt_reads_writes 一致）：原子/同步在 @order_auto 中单独拒绝，写独占已豁免。
     return reads, writes
 
 
+# 写独占检查豁免的 op：原子原语 / 同步 / 控制流 / 宏调用不参与「同时写」判定
+WRITE_EXEMPT_OPS = {
+    "pasm.faa", "pasm.cas", "pasm.barrier",
+    "pasm.jmp", "pasm.bez", "pasm.bnez", "pasm.next", "pasm.halt",
+    "pasm.call",
+}
+
+
 def write_sm_region(op: Operation) -> Optional[RegionAttr]:
-    """返回 op 写入 SM 的区域（写独占检查用）；原子豁免返回 None。"""
+    """返回 op 写入 SM 的区域（写独占检查用）；原子/同步/控制流豁免返回 None。"""
+    if op.name in WRITE_EXEMPT_OPS:
+        return None
     _, writes = op_reads_writes(op)
-    for w in writes:
-        return w
-    return None
+    return writes[0] if writes else None
 
 
 def regions_overlap(a: RegionAttr, b: RegionAttr) -> bool:
@@ -97,3 +104,18 @@ def regions_overlap(a: RegionAttr, b: RegionAttr) -> bool:
         return a.start < b.start + b.length and b.start < a.start + a.length
     # 含块参数（str start）无法静态判重，视为不重叠（由块纯度检查兜底）
     return False
+
+
+def csu_units(csu: Operation) -> List[List[Operation]]:
+    """返回 csu 的三个子块（compute / copy / io）的 op 列表。"""
+    units = [list(region.body.operations) for region in csu.regions]
+    while len(units) < 3:
+        units.append([])
+    return units[:3]
+
+
+def macro_ops(macro: Operation) -> List[Operation]:
+    """返回 pasm.macro 体（单块 region）内的 op 列表。"""
+    if not macro.regions:
+        return []
+    return list(macro.regions[0].body.operations)

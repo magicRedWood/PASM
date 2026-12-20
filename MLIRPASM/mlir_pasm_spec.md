@@ -51,16 +51,16 @@ op 名统一为 `pasm.*`，属性即语义。原始语句 → op 映射：
 |-----------|-----|---------|
 | `set SM[a] v` | `pasm.set` | `target: RegionAttr`, `value` |
 | `cp src dst` | `pasm.cp` | `src`, `dst: RegionAttr` |
-| `CPU[k].OP[op] a b c` | `pasm.op` | `cpu`, `opcode: str`, `a`, `b`, `c` |
-| `CPU[k].OP[op] src dst`（一元） | `pasm.op` | `cpu`, `opcode`, `src`, `dst` |
-| `CPU[k].PARALLEL.OP[...]` | `pasm.parallel` | `opname`, `w1/w2/wo`, `count`, `a/b/c` |
-| `CPU[k].REDUCE.OP[...]` | `pasm.reduce` | `opname`, `win/wacc`, `count`, `init`, `src/dst` |
+| `OP[op(w1,w2->wo)] a b c` | `pasm.op` | `opcode`, `w1/w2/wo`, `a`, `b`, `c`（二元） |
+| `OP[op(win->wo)] src dst` | `pasm.op` | `opcode`, `win/wo`, `src`, `dst`（一元） |
+| `PARALLEL.OP[op(w1,w2->wo),count=N] a b c` | `pasm.parallel` | `opname`, `w1/w2/wo`, `count`, `a/b/c` |
+| `REDUCE.OP[op(win->wacc),count=N,init=I] src dst` | `pasm.reduce` | `opname`, `win/wacc`, `count`, `init`, `src/dst` |
 | `JMP l` / `BEZ` / `BNEZ` | `pasm.jmp` / `pasm.bez` / `pasm.bnez` | `label`, (`region`) |
 | `FAA` / `CAS` | `pasm.faa` / `pasm.cas` | `r1/r2(/r3)` |
 | `BARRIER` | `pasm.barrier` | — |
 | `NEXT n` / `HALT` | `pasm.next` / `pasm.halt` | `name` / — |
-| `csu [name] { ... }` | `pasm.csu` | `name`, `order_auto`, `task_tick_count`, `start_at_offset`；region = 指令块 |
-| `@block name(params) { ... }` | `pasm.block` | `name`, `params`, `outs`；region = 块体 |
+| `csu [name] { compute{} copy{} io{} in{} out{} }` | `pasm.csu` | `name`, `order_auto`, `task_tick_count`, `start_at_offset`, `inputs`, `outputs`；三个 region = compute/copy/io 子块 |
+| `@macro name(params) { @private ... }` | `pasm.macro` | `name`, `params`, `outs`, `privates`；region = 宏体 |
 | `@name(args)` | `pasm.call` | `name`, `args` |
 | `@@cores(N)` | `pasm.module` 属性 | `cores` |
 
@@ -78,13 +78,14 @@ RegionAttr {
 
 `checker.verify(module)` 依次运行三个检查，逻辑与 `pasm.py` 几乎逐行对应：
 
-1. **写独占（CREW）**：同一 `pasm.csu` 内，两个 op 写 SM 的区域重叠 → 报错；
-   `pasm.faa` / `pasm.cas` 豁免。
+1. **写独占（CREW）**：每个子块（compute/copy/io）内，两个 op 写 SM 的区域重叠 → 报错；
+   跨子块允许同一地址多次写（如 compute 写 → copy 读+写）；`pasm.faa` / `pasm.cas` /
+   同步 / 控制流 / 宏调用豁免。
 2. **@order_auto**：带 `order_auto=true` 的 csu 内，禁止控制流 / 同步 / 原子，
    且任意两 op 对同区域的访问仅允许 RAW（前写后读），禁止
-   WAR（读后写）、WAW（写写）、in-place。
-3. **@block 纯度**：`pasm.block` 体内禁止硬编码 SM 地址；写 SM 的参数必须是
-   `out`，读 SM 的参数必须是 `in`。
+   WAR（读后写）、WAW（写写）、in-place。每个子块独立检查。
+3. **@macro 纯度**：`pasm.macro` 体内禁止硬编码 SM 地址；写 SM 的参数必须是
+   `out`，读 SM 的参数必须是 `in`；`@private` 私有区豁免（可读可写）。
 
 **移植性证据**：`checker.py` 的 `verify_order_auto` 与 `pasm.py` 的
 `check_order_auto` 是逐行对应的——只是把 `Stmt(kind, args)` 换成
@@ -119,7 +120,7 @@ pasm.csu {"name" = "csu0", order_auto = true}
 
 ### 差异 2：内存从「隐式全局状态」变为「显式描述符 attribute」
 
-- 原始 PASM：SM 是全局数组、M 是每核私有数组，指令通过地址读写全局状态。
+- 原始 PASM：SM 是全局数组，指令通过地址读写全局状态（单一共享内存，无 CPU 私有内存）。
 - MLIRPASM：内存区域是 `RegionAttr`（描述符），附在 op 上；IR 本身**不持有**内存
   状态，op 通过描述符声明「读哪里 / 写哪里」。
 - 后果：IR 成为「静态描述」，与具体内存状态解耦。这是 SSA/纯函数化的必然结果，
@@ -129,41 +130,46 @@ pasm.csu {"name" = "csu0", order_auto = true}
 
 - 原始 PASM：`pasm.py` 的解释器按 csu 顺序、指令顺序执行，`run()` 产出结果。
 - MLIRPASM：`interpreter.py` 提供参考解释器——执行前先做两个 lowering pass
-  （`inline_calls` 内联块调用、`expand_self` 展开核号参数化），再顺序执行 csu。
-  执行语义（内存模型 / 运算单元 `do_op` / 控制流）与 `pasm.py` 逐行一致，
-  `test_interpreter.py` 6 个用例（含 call 内联、self 展开、浮点）全部通过。
+  （`inline_calls` 内联宏调用、`expand_self` 展开核号参数化），再顺序执行 csu
+  （compute → copy → io）。执行语义（内存模型 / 运算单元 `do_op` / 控制流 / 位宽签名）
+  与 `pasm.py` 逐行一致，`test_interpreter.py` 10 个用例全部通过。
 - 后果：执行语义在 dialect 风格下**可以等价复现**（差异 3 的正面结论）。但
   「零耗时假设」「csu 全局同步」这些时序语义的 lowering 保持（如何映射到真实
   硬件）仍是开放问题（与「PRAM→真实硬件」的鸿沟同源）。
 
 ### 差异 4：csu 从「语法结构」变为「region op」
 
-- 原始 PASM：`csu { ... }` 是语法结构，全局同步语义内建于语言。
-- MLIRPASM：`pasm.csu` 是带 region 的 op，region 内 op 满足「同一时隙 + 写独占」。
-- 后果：语义等价（region 即时隙边界），但「全局同步」的语义需要 verifier / lowering
-  显式维持，而非语法自动保证。
+- 原始 PASM：`csu { ... }` 是语法结构，全局同步语义内建于语言，内部再分
+  compute / copy / io 三个子块。
+- MLIRPASM：`pasm.csu` 是带三个 region 的 op（compute / copy / io），每个子块 region 内
+  op 满足「同一时隙 + 写独占」，跨子块允许同一地址多次写。
+- 后果：语义等价（子块 region 即时隙阶段边界），但「全局同步」的语义需要 verifier /
+  lowering 显式维持，而非语法自动保证。
 
-### 差异 5：@block 从「内联宏」变为「function-like op」
+### 差异 5：@macro 从「内联宏」变为「function-like op」
 
-- 原始 PASM：`@block` 在加载期**内联展开**，是宏（无隔离性、无调用开销概念）。
-- MLIRPASM：`pasm.block` 是 function-like op（region + 形参 + 纯度约束），调用是
-  `pasm.call`，语义上应满足 `IsolatedFromAbove`（块体不引用外部值）。
-- 后果：MLIR 风格**更强**——块是「隔离的纯函数」，而非「文本内联」。这是少数
-  MLIRPASM 比原始 PASM **约束更严**的地方（原始 PASM 的 @block 靠约定，MLIRPASM
+- 原始 PASM：`@macro` 在加载期**内联展开**，是宏（无隔离性、无调用开销概念）。
+- MLIRPASM：`pasm.macro` 是 function-like op（region + 形参 + 纯度约束），调用是
+  `pasm.call`，语义上应满足 `IsolatedFromAbove`（宏体不引用外部值）。
+- 后果：MLIR 风格**更强**——宏是「隔离的纯函数」，而非「文本内联」。这是少数
+  MLIRPASM 比原始 PASM **约束更严**的地方（原始 PASM 的 @macro 靠约定，MLIRPASM
   的 function-like 语义可静态检查隔离性）。
 
 ### 差异 6：self 从「加载期展开」推迟到「lowering」
 
 - 原始 PASM：`self` 在 `expand_self()` 阶段展开为每条核一份指令。
-- MLIRPASM：`self` 保留为 `RegionAttr.self_off == true`，**不立即
-  展开**，留给 lowering pass 处理。
-- 后果：更符合 MLIR 分层——「核号参数化」是语义信息，何时展开是 lowering 决策。
-  但这也意味着：本次实现的写独占 / order_auto 检查**不覆盖 self 展开后的跨核冲突**
-  （`regions_overlap` 对 `cpu=="self"` 或 `self_off` 直接返回不重叠，视为保守放行）。
+- MLIRPASM：`self` 保留为 `RegionAttr.self_off == true`，在 `expand_self` lowering
+  pass 中展开——执行前的两个 lowering（`inline_calls`、`expand_self`）与原始 pasm.py
+  的 `expand_blocks` / `expand_self` 对应。
+- 分层差异：`interpreter.run_src` 与 `impl/pasm.py` 的 `load()` 对齐，把检查分成
+  两阶段——展开前做 `@macro` 纯度检查（符号名 / 私有区尚在），展开后做写独占 +
+  `@order_auto` 检查（宏已内联、self 已具体化），因此**写独占 / order_auto 覆盖了
+  self 展开后的跨核冲突**。而 `checker.verify()`（供静态 IR 验证用，不展开）仍对
+  `self_off` / 符号地址保守放行（`regions_overlap` 返回不重叠）。
 
 ## 7. 结论与开放问题
 
-**已验证**：PASM 的三个检查器（写独占 / order_auto / 块纯度）可以无损移植到
+**已验证**：PASM 的三个检查器（写独占 / order_auto / 宏纯度）可以无损移植到
 Operation 层，说明「可验证」的核心价值在 dialect 风格下**规则层面成立**。
 
 **核心张力**：差异 1 揭示——「语言定律 → verifier 约定」的迁移，使 PASM 的
@@ -171,6 +177,7 @@ Operation 层，说明「可验证」的核心价值在 dialect 风格下**规�
 
 **开放问题**：
 1. 执行语义（零耗时、csu 同步）在 lowering 时如何保持？（与 PRAM→硬件同源）
-2. self 展开后的跨核写独占检查，应在哪个 pass 做？
+2. self 展开后的跨核写独占检查已随 `run_src` 的两阶段检查对齐 `load()`（见差异 6）；
+   静态 `verify()` 路径（不展开）仍保守放行，是否要统一由调用方选择。
 3. 若移植到真正的 LLVM/MLIR（C++ + TableGen ODS），`RegionAttr` 应建模为 dialect
    attribute 还是 `memref` + `memory_space`？（本实现选择 attribute，保留高层语义）

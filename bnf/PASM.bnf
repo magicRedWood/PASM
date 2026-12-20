@@ -31,6 +31,8 @@
                      | "compute" "{" { <stmt> } "}"
                      | "copy"    "{" { <stmt> } "}"
                      | "io"      "{" { <stmt> } "}"
+                     | "in"      "{" { <sm-region> } "}"
+                     | "out"     "{" { <sm-region> } "}"
 
 <block-def>        ::= "@macro" IDENT [ "(" <param-list> ")" ] "{" { <private-decl> } { <stmt> } "}"
 <private-decl>     ::= "@private" IDENT "=" <imm>

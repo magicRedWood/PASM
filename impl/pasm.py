@@ -150,6 +150,8 @@ class CSU:
     annots: List[Annotation] = field(default_factory=list)
     task_tick_count: Optional[int] = None   # @task_tick_count(N)：完成服务 N 个时隙（缺省 1）
     start_at_offset: Optional[int] = None   # @start_at_offset(M)：起始时间偏移 M 个时隙（后置标注，缺省 0）
+    inputs: List[Region] = field(default_factory=list)    # in 声明：输入存储块（服务消费的数据）
+    outputs: List[Region] = field(default_factory=list)   # out 声明：输出存储块（服务产出的数据）
 
     def sub_units(self):
         """按执行顺序返回三个子块：compute → copy → io。"""
@@ -354,6 +356,15 @@ class Parser:
                              "copy": csu.copy_stmts,
                              "io": csu.io_stmts}[kw]
                 self._parse_csu_statements(csu, subtarget)
+                continue
+            # in / out 声明：输入 / 输出存储块（SM 区间列表，服务契约的接口部分）
+            if t.kind == "ident" and t.val in ("in", "out"):
+                kw = self.next().val
+                self.expect("punct", "{")
+                regions: List[Region] = []
+                while not self.accept("punct", "}"):
+                    regions.append(self.parse_sm_region())
+                (csu.inputs if kw == "in" else csu.outputs).extend(regions)
                 continue
             # 标签：IDENT ':'（记录在当前目标列表中的位置）
             if (self.peek().kind == "ident"
