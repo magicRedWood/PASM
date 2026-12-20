@@ -8,6 +8,7 @@
 - `Philosophy.md` —— 设计思想与关键决策
 - `doc/PASM.ts` —— 机器模型与设计意图
 - `doc/PASM_spec.md` —— 语言规范（基本特征）
+- `doc/character.md` —— 指令性质（交换性 / 结合性 / 溢出 / NaN 语义）
 - `doc/log.md` —— 发展日志（重要设想与事件）
 - `bnf/PASM.bnf` —— 文法
 - `impl/pasm.py` —— Python 解释器（含写独占检查）

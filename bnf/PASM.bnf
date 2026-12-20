@@ -14,23 +14,20 @@
 <program>          ::= { <top-level> }
 
 <top-level>        ::= <file-annotation>
-                     | <delta-t-decl>
-                     | <delay-decl>
                      | <block-def>
-                     | <beat-def>
+                     | <csu-def>
 
 (* ---- 文件级标注：@@name(args)，修饰整个文件 ---- *)
 <file-annotation>  ::= "@@" IDENT [ "(" <arg-list> ")" ]
 
-(* ---- 节拍声明：delta_t=1.<unit>，unit ∈ ps/ns/us，缺省 us ---- *)
-<delta-t-decl>     ::= "delta_t" "=" "1" "." ( "ps" | "ns" | "us" )
-
-(* ---- beat 间相位偏移：delay x，x 为整数节拍数 ---- *)
-<delay-decl>       ::= "delay" <imm>
-
-(* ---- beat 定义：名字 / 冒号 / 结尾分号均可省略 ---- *)
-<beat-def>         ::= { <annotation> } "beat" [ IDENT ] [ ":" ] "{" { <beat-item> } "}" [ ";" ]
-<beat-item>        ::= <stmt>
+(* ---- CSU 定义（Compute-Service-Unit，计算服务单元）----
+   名字 / 冒号 / 结尾分号均可省略。
+   服务契约：@task_tick_count(N) 标注该 CSU 完成服务的时间（task_period = N 个时隙）；
+   输入在 task_period 的第一个时隙完成，输出在最后一个时隙完成。
+   后置标注：@start_at_offset(M) 标注该 CSU 的起始时间偏移（M 个时隙）。
+   一个时隙 = 一个基准时钟节拍，暂定为 1ps。 *)
+<csu-def>          ::= { <annotation> } "csu" [ IDENT ] [ ":" ] "{" { <csu-item> } "}" { <annotation> } [ ";" ]
+<csu-item>         ::= <stmt>
                      | "compute" "{" { <stmt> } "}"
                      | "copy"    "{" { <stmt> } "}"
                      | "io"      "{" { <stmt> } "}"
@@ -64,8 +61,9 @@
 <cp-stmt>          ::= "cp" <sm-region> <sm-region>
 
 (* ---- 标量运算：操作码为静态标识符 ---- *)
-<op-stmt>          ::= "OP" "[" IDENT [ <op-sig> ] "]"
-                        <sm-region> <sm-region> <sm-region>
+(* 可选 ",flags" 标记：指令末尾追加一个标志输出区域（一字节，bit0=溢出，bit1=除零）。 *)
+<op-stmt>          ::= "OP" "[" IDENT [ <op-sig> ] [ "," "flags" ] "]"
+                        <sm-region> <sm-region> <sm-region> [ <sm-region> ]
 <op-sig>           ::= "(" <width> "," <width> "->" <width> ")"
 
 (* ---- 并行运算：对 count 个元素逐元素执行 ---- *)
@@ -83,7 +81,7 @@
 (* ---- 共享内存区域 ---- *)
 <sm-region>        ::= "SM" "[" "start" "=" <addr> "," "len" "=" <imm> "]"
 
-(* ---- 控制流（beat 内）---- *)
+(* ---- 控制流（CSU 内）---- *)
 <label-def>        ::= IDENT ":"
 <jmp-stmt>         ::= "JMP" IDENT
 <branch-stmt>      ::= ( "BNEZ" | "BEZ" ) <sm-region> IDENT
@@ -93,7 +91,7 @@
                      | "CAS" <sm-region> <sm-region> <sm-region>
 <barrier-stmt>     ::= "BARRIER"
 
-(* ---- beat 间控制 ---- *)
+(* ---- CSU 间控制 ---- *)
 <next-stmt>        ::= "NEXT" IDENT
 <halt-stmt>        ::= "HALT"
 

@@ -1,7 +1,6 @@
 ; macro_main.pasm —— 主文件：调用被合并模块的 @dot 宏做 2×2 矩阵乘法
-delta_t=1.us
 
-beat matmul {
+csu matmul {
     set SM[0] 1
     set SM[1] 2
     set SM[2] 3

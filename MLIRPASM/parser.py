@@ -3,10 +3,10 @@
 PASM 文本 → MLIR 风格 IR 的解析器。
 
 复用原始 pasm.py 的词法（TOKEN_RE），语法分析改为构建 Operation 树：
-  - beat {...}         → pasm.beat（region op）
+  - csu {...}         → pasm.csu（region op）
   - @block name(...)   → pasm.block（function-like region op）
   - set / cp / OP ...  → pasm.set / pasm.cp / pasm.op ...
-  - @order_auto(true)  → pasm.beat 的 order_auto 属性
+  - @order_auto(true)  → pasm.csu 的 order_auto 属性
 """
 
 import re
@@ -109,13 +109,6 @@ class Parser:
                     self.expect("punct", ")")
                 if name == "cores" and args:
                     attrs["cores"] = args[0]
-            elif t.kind == "ident" and t.val == "delta_t":
-                self.next()
-                self.expect("punct", "=")
-                val = self.expect("int").val
-                self.expect("punct", ".")
-                unit = self.expect("ident").val
-                attrs["delta_t"] = f"{val}.{unit}"
             elif t.kind == "punct" and t.val == "@":
                 nxt = self.toks[self.i + 1]
                 if nxt.kind == "ident" and nxt.val == "block":
@@ -125,24 +118,22 @@ class Parser:
                     region.body.append(blk)
                     self.blocks[blk.attr_value("name")] = blk
                 else:
-                    beat = self.parse_beat()
-                    region.body.append(beat)
-            elif t.kind == "ident" and t.val == "beat":
-                region.body.append(self.parse_beat())
+                    csu = self.parse_csu()
+                    region.body.append(csu)
+            elif t.kind == "ident" and t.val == "csu":
+                region.body.append(self.parse_csu())
             else:
                 raise SyntaxError(f"line {t.line}: unexpected top-level {t.val!r}")
         if "cores" in attrs:
             module.attrs["cores"] = IntAttr(attrs["cores"])
-        if "delta_t" in attrs:
-            module.attrs["delta_t"] = StrAttr(attrs["delta_t"])
         return module
 
-    # ---- beat / block ----
-    def parse_beat(self) -> Operation:
+    # ---- csu / block ----
+    def parse_csu(self) -> Operation:
         annots = []
         while self.peek().kind == "punct" and self.peek().val == "@":
             annots.append(self.parse_annotation())
-        self.expect("ident", "beat")
+        self.expect("ident", "csu")
         name = None
         if self.peek().kind == "ident":
             name = self.next().val
@@ -159,15 +150,25 @@ class Parser:
                 labels[lbl] = len(stmts)
                 continue
             stmts.append(self.parse_stmt())
+        # 后置标注：@start_at_offset(M) 紧跟 '}' 之后
+        while (self.peek().kind == "punct" and self.peek().val == "@"
+               and self.toks[self.i + 1].kind == "ident"
+               and self.toks[self.i + 1].val == "start_at_offset"):
+            annots.append(self.parse_annotation())
         self.accept("punct", ";")
-        beat = op("beat", name=name or "")
+        csu = op("csu", name=name or "")
         order_auto = any(a.name == "order_auto" for a in annots)
         if order_auto:
-            beat.attrs["order_auto"] = BoolAttr(True)
-        beat.regions = [make_region(stmts)]
+            csu.attrs["order_auto"] = BoolAttr(True)
+        for a in annots:
+            if a.name == "task_tick_count" and a.args:
+                csu.attrs["task_tick_count"] = IntAttr(a.args[0])
+            if a.name == "start_at_offset" and a.args:
+                csu.attrs["start_at_offset"] = IntAttr(a.args[0])
+        csu.regions = [make_region(stmts)]
         if labels:
-            beat.attrs["labels"] = labels  # label 名 -> 指令索引（dict，供 JMP 解析）
-        return beat
+            csu.attrs["labels"] = labels  # label 名 -> 指令索引（dict，供 JMP 解析）
+        return csu
 
     def parse_block(self) -> Operation:
         name = self.expect("ident").val

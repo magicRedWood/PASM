@@ -10,9 +10,8 @@
 ;   但 B 的第 j 列是 stride 访问（SM[10+j], SM[12+j]），不连续——
 ;   PASM 只支持连续区间，所以先把 B 的列「收集」到连续区，再逐元素乘 + 归约。
 ;   这是 PASM 的一个固有特点：密集连续访存强、稀疏/不规则访存需显式搬移。
-delta_t=1.us
 
-beat matmul {
+csu matmul {
     ; ---- 初始化 A / B ----
     set SM[0] 1
     set SM[1] 2

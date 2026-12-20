@@ -170,7 +170,7 @@ class Region:
 
     @property
     def body(self) -> Block:
-        """单块 region 的 body（PASM 的 beat / block 均为单块 region）。"""
+        """单块 region 的 body（PASM 的 csu / block 均为单块 region）。"""
         if not self.blocks:
             self.blocks.append(Block(parent=self))
         return self.blocks[0]

@@ -301,3 +301,32 @@ PASM 定位为并行汇编语言，作为中间层 / 目标层语言，便于进
 - 用例：`sample/matmul_macro.pasm` 用 `@macro dot` + `@private prod` 封装完整「乘+归约」点积；
 - 文档同步：`bnf/PASM.bnf`（block-def 改 @macro + private-decl）、`PASM_spec.md`（§4.8）、
   `Philosophy.md`、`note2.md`、`linker.py` unparse。
+
+---
+
+## 2026-12-20
+
+### beat 改名 CSU + 删除 delay/delta_t + 服务契约 @task_tick_count
+- 概念重构：`beat`（节拍）改名 **CSU（Compute-Service-Unit，计算服务单元）**——CSU 是服务，有服务契约；
+- 删除 `delay` 指令与 `delta_t` 声明，时间基准收敛为**一个时隙 = 一个基准时钟节拍 = 1ps（暂定）**；
+- 新增服务契约标注 **`@task_tick_count(N)`**：标记 CSU 完成服务的时间（`task_period` = N 个时隙，缺省 1），
+  并隐含输入 / 输出时隙——输入在 task_period 的第一个时隙完成，输出在最后一个时隙完成；
+- 代码：`impl/pasm.py`（`Beat`→`CSU`、删 `DeltaT`/`delays`/`parse_delay`/`parse_delta_t`、
+  新增 `CSU.task_tick_count` / `CSU.task_period()` / `SLOT_PS`）、`impl/linker.py`（删 delay 输出，
+  `time_offset` 改为叠加到模块第一个 CSU 的 task_tick_count）；
+- 测试：`test_delay.py` 改为 `test_csu.py`，`test_subbeat.py`/`test_orderauto.py`/`test_width.py` 同步 csu；
+- 文档同步：`bnf/PASM.bnf`（csu-def / 服务契约注释）、`PASM_spec.md`（§2/§7）、`PASM.ts`、
+  `Philosophy.md`（决策 5/6/7/8）、`MLIRPASM/`（parser/checker/dialect/interpreter/test/spec）；
+- 测试：`impl/` 4 个测试 + `MLIRPASM/` 2 个测试 + `example.pasm` + 链接器合并 全部通过。
+
+### CSU 后置标注 @start_at_offset + note1 issue05/06 收尾
+- 新增**后置标注 `@start_at_offset(M)`**：紧跟 CSU 的 `}` 之后，声明该 CSU 的起始时间偏移 M 个时隙（缺省 0）；
+  与 `@task_tick_count(N)`（服务时长）正交——一个定「多长」，一个定「何时起」；
+- 链接器 `time_offset` 语义从「叠加 task_tick_count」改为「设置模块第一个 CSU 的 start_at_offset」；
+- 代码：`impl/pasm.py`（`CSU.start_at_offset` / `CSU.start_offset()` / parse_csu 后置标注解析，
+  修复 `f"b{idx}"`→`f"csu{idx}"` 遗留）、`impl/linker.py`（unparse 输出后置标注）；
+- issue05 收尾：新建 `doc/character.md`，逐条阐述指令交换性 / 结合性 / 单位元 / 溢出 / NaN 语义；
+- issue06 收尾：`impl/pasm.py` 新增 `analyze_complexity` / `analyze_compactness` / `min_csu_period`，
+  测试 `impl/test_analysis.py`；
+- 文档同步：`bnf/PASM.bnf`（csu-def 后置标注）、`PASM_spec.md`（§7.3 / §11）、`Philosophy.md`（决策 7）；
+- 测试：`impl/` 6 个测试 + `MLIRPASM/` 2 个测试 + 链接器合并 全部通过。

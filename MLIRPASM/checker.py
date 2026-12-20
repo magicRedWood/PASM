@@ -3,7 +3,7 @@
 PASM dialect 检查器（verifier）。
 
 移植原始 pasm.py 的三个检查器到 Operation 层：
-  - 写独占检查（CREW）：同一 beat 内写 SM 区间重叠 → 报错
+  - 写独占检查（CREW）：同一 csu 内写 SM 区间重叠 → 报错
   - @order_auto 检查：仅允许 RAW（依次写入），禁止 WAR / WAW / in-place
   - @block 纯度检查：in/out 方向 + 禁止硬编码 SM 地址
 
@@ -27,24 +27,24 @@ SYNC_OPS = {"pasm.barrier", "pasm.faa", "pasm.cas"}
 # 结构遍历辅助
 # ---------------------------------------------------------------------------
 def module_ops(module_op: Operation) -> List[Operation]:
-    """返回 module region 内的顶层 op（beats / blocks）。"""
+    """返回 module region 内的顶层 op（csus / blocks）。"""
     if not module_op.regions:
         return []
     return list(module_op.regions[0].body.operations)
 
 
-def find_beats(module_op: Operation) -> List[Operation]:
-    return [op for op in module_ops(module_op) if op.name == "pasm.beat"]
+def find_csus(module_op: Operation) -> List[Operation]:
+    return [op for op in module_ops(module_op) if op.name == "pasm.csu"]
 
 
 def find_blocks(module_op: Operation) -> List[Operation]:
     return [op for op in module_ops(module_op) if op.name == "pasm.block"]
 
 
-def beat_ops(beat: Operation) -> List[Operation]:
-    if not beat.regions:
+def csu_ops(csu: Operation) -> List[Operation]:
+    if not csu.regions:
         return []
-    return list(beat.regions[0].body.operations)
+    return list(csu.regions[0].body.operations)
 
 
 def block_ops(block: Operation) -> List[Operation]:
@@ -57,19 +57,19 @@ def block_ops(block: Operation) -> List[Operation]:
 # 1. 写独占检查（CREW）
 # ---------------------------------------------------------------------------
 def verify_write_exclusive(module_op: Operation) -> List[str]:
-    """同一 beat 内写 SM 区间重叠即报错（FAA/CAS 已豁免）。"""
+    """同一 csu 内写 SM 区间重叠即报错（FAA/CAS 已豁免）。"""
     errors: List[str] = []
-    for beat in find_beats(module_op):
-        name = beat.attr_value("name", "?")
+    for csu in find_csus(module_op):
+        name = csu.attr_value("name", "?")
         writes: List[RegionAttr] = []
-        for op in beat_ops(beat):
+        for op in csu_ops(csu):
             w = write_sm_region(op)
             if w is None:
                 continue
             for prev in writes:
                 if regions_overlap(w, prev):
                     errors.append(
-                        f"beat '{name}': 同时写冲突 —— {w} 与 {prev} 区间重叠"
+                        f"csu '{name}': 同时写冲突 —— {w} 与 {prev} 区间重叠"
                     )
             writes.append(w)
     return errors
@@ -81,15 +81,15 @@ def verify_write_exclusive(module_op: Operation) -> List[str]:
 def verify_order_auto(module_op: Operation) -> List[str]:
     """order_auto 块：无控制流/同步/原子，且仅允许 RAW 依赖。"""
     errors: List[str] = []
-    for beat in find_beats(module_op):
-        if not beat.attr_value("order_auto", False):
+    for csu in find_csus(module_op):
+        if not csu.attr_value("order_auto", False):
             continue
-        name = beat.attr_value("name", "?")
-        ops = beat_ops(beat)
+        name = csu.attr_value("name", "?")
+        ops = csu_ops(csu)
         for op in ops:
             if op.name in CONTROL_OPS | SYNC_OPS:
                 errors.append(
-                    f"beat '{name}': @order_auto 块内不允许 {op.name}（破坏次序无关性）"
+                    f"csu '{name}': @order_auto 块内不允许 {op.name}（破坏次序无关性）"
                 )
         rw = [op_reads_writes(op) for op in ops]
         n = len(ops)
@@ -101,7 +101,7 @@ def verify_order_auto(module_op: Operation) -> List[str]:
                 for w in wi:
                     if regions_overlap(r, w):
                         errors.append(
-                            f"beat '{name}': @order_auto 禁止 in-place —— {kind_i} 同时读写 {r}"
+                            f"csu '{name}': @order_auto 禁止 in-place —— {kind_i} 同时读写 {r}"
                         )
             for j in range(i + 1, n):
                 rj, wj = rw[j]
@@ -111,7 +111,7 @@ def verify_order_auto(module_op: Operation) -> List[str]:
                     for w2 in wj:
                         if regions_overlap(w1, w2):
                             errors.append(
-                                f"beat '{name}': @order_auto 循环写入（写写）—— "
+                                f"csu '{name}': @order_auto 循环写入（写写）—— "
                                 f"{kind_i} 写 {w1} 与 {kind_j} 写 {w2} 重叠"
                             )
                 # WAR：前读后写重叠（循环写入）
@@ -119,7 +119,7 @@ def verify_order_auto(module_op: Operation) -> List[str]:
                     for w2 in wj:
                         if regions_overlap(r1, w2):
                             errors.append(
-                                f"beat '{name}': @order_auto 循环写入（读后写）—— "
+                                f"csu '{name}': @order_auto 循环写入（读后写）—— "
                                 f"{kind_i} 读 {r1} 与 {kind_j} 写 {w2} 重叠"
                             )
     return errors

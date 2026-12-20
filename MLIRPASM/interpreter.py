@@ -4,7 +4,7 @@
 
 移植 impl/pasm.py 的 Machine 执行逻辑到 Operation 层：
   - 内存模型：SM（全局 dict）+ CPU 核各带私有 M（dict）
-  - beat 顺序执行，beat 内指令按 pc 顺序（JMP/BNEZ/BEZ 跳转）
+  - csu 顺序执行，csu 内指令按 pc 顺序（JMP/BNEZ/BEZ 跳转）
   - 运算单元 do_op 与 pasm.py 逐行一致（整数 / 浮点 f32 / 位运算）
 
 执行前做两个 lowering pass（对应原始 pasm.py 的 expand_blocks / expand_self）：
@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from ir import Operation, RegionAttr
 from parser import parse
-from checker import module_ops, beat_ops, block_ops
+from checker import module_ops, csu_ops, block_ops
 
 
 WORD_BITS = 32
@@ -62,7 +62,7 @@ def _substitute_op(op: Operation, mapping: Dict[str, Any]) -> Operation:
 
 
 def inline_calls(module_op: Operation) -> Operation:
-    """把各 beat 里的 pasm.call 内联展开（递归处理嵌套调用）。"""
+    """把各 csu 里的 pasm.call 内联展开（递归处理嵌套调用）。"""
     blocks = {op.attr_value("name"): op for op in module_ops(module_op) if op.name == "pasm.block"}
 
     def expand(op: Operation) -> List[Operation]:
@@ -86,13 +86,13 @@ def inline_calls(module_op: Operation) -> Operation:
     rebuilt = Operation("pasm.module", attrs=dict(module_op.attrs))
     rebuilt.regions = [make_region([])]
     for op in module_ops(module_op):
-        if op.name == "pasm.beat":
-            new_beat = Operation("pasm.beat", attrs=dict(op.attrs))
+        if op.name == "pasm.csu":
+            new_csu = Operation("pasm.csu", attrs=dict(op.attrs))
             new_ops = []
-            for bop in beat_ops(op):
+            for bop in csu_ops(op):
                 new_ops.extend(expand(bop))
-            new_beat.regions = [make_region(new_ops)]
-            rebuilt.regions[0].body.append(new_beat)
+            new_csu.regions = [make_region(new_ops)]
+            rebuilt.regions[0].body.append(new_csu)
         elif op.name == "pasm.block":
             rebuilt.regions[0].body.append(op)
     return rebuilt
@@ -130,25 +130,25 @@ def expand_self(module_op: Operation, num_cores: Optional[int]) -> Operation:
     from ir import make_region
     if num_cores is None:
         for op in module_ops(module_op):
-            if op.name == "pasm.beat":
-                for bop in beat_ops(op):
+            if op.name == "pasm.csu":
+                for bop in csu_ops(op):
                     if _has_self(bop):
                         raise ValueError("使用了 self 但未声明 @@cores(N)")
         return module_op
     rebuilt = Operation("pasm.module", attrs=dict(module_op.attrs))
     rebuilt.regions = [make_region([])]
     for op in module_ops(module_op):
-        if op.name == "pasm.beat":
-            new_beat = Operation("pasm.beat", attrs=dict(op.attrs))
+        if op.name == "pasm.csu":
+            new_csu = Operation("pasm.csu", attrs=dict(op.attrs))
             new_ops = []
-            for bop in beat_ops(op):
+            for bop in csu_ops(op):
                 if _has_self(bop):
                     for k in range(num_cores):
                         new_ops.append(_expand_op(bop, k))
                 else:
                     new_ops.append(bop)
-            new_beat.regions = [make_region(new_ops)]
-            rebuilt.regions[0].body.append(new_beat)
+            new_csu.regions = [make_region(new_ops)]
+            rebuilt.regions[0].body.append(new_csu)
         else:
             rebuilt.regions[0].body.append(op)
     return rebuilt
@@ -160,12 +160,12 @@ def expand_self(module_op: Operation, num_cores: Optional[int]) -> Operation:
 class Interpreter:
     def __init__(self, module_op: Operation):
         self.module = module_op
-        self.beats: Dict[str, Operation] = {}
+        self.csus: Dict[str, Operation] = {}
         self.order: List[str] = []
         for op in module_ops(module_op):
-            if op.name == "pasm.beat":
+            if op.name == "pasm.csu":
                 name = op.attr_value("name", "")
-                self.beats[name] = op
+                self.csus[name] = op
                 self.order.append(name)
         self.sm: Dict[int, int] = {}
         self.barriers = 0
@@ -248,14 +248,14 @@ class Interpreter:
     def run(self, entry: Optional[str] = None) -> None:
         cur = entry or (self.order[0] if self.order else None)
         while not self.halted and cur is not None:
-            cur = self.run_beat(cur)
+            cur = self.run_csu(cur)
 
-    def run_beat(self, name: str) -> Optional[str]:
-        beat = self.beats[name]
-        ops = beat_ops(beat)
-        labels = beat.get_attr("labels") or {}
+    def run_csu(self, name: str) -> Optional[str]:
+        csu = self.csus[name]
+        ops = csu_ops(csu)
+        labels = csu.get_attr("labels") or {}
         pc = 0
-        next_beat: Optional[str] = None
+        next_csu: Optional[str] = None
         while pc < len(ops):
             op = ops[pc]
             jumped = False
@@ -336,7 +336,7 @@ class Interpreter:
             elif opn == "pasm.barrier":
                 self.barriers += 1
             elif opn == "pasm.next":
-                next_beat = op.attr_value("name")
+                next_csu = op.attr_value("name")
             elif opn == "pasm.halt":
                 self.halted = True
                 return None
@@ -344,8 +344,8 @@ class Interpreter:
                 raise RuntimeError(f"bad op {opn}")
             if not jumped:
                 pc += 1
-        if next_beat is not None:
-            return next_beat
+        if next_csu is not None:
+            return next_csu
         idx = self.order.index(name)
         return self.order[idx + 1] if idx + 1 < len(self.order) else None
 

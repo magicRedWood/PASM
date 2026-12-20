@@ -2,7 +2,6 @@
 ;
 ; 与 matmul.pasm 同样的 2×2 例子。@private 私有临时区让宏能封装「乘 + 归约」完整点积：
 ; 私有区 prod 既读又写，每次宏调用由链接器/展开器分配独立地址，互不冲突。
-delta_t=1.us
 
 @macro dot(in a_row, in b_col, out dst) {
     @private prod = 2
@@ -10,7 +9,7 @@ delta_t=1.us
     REDUCE.OP[SUM(WORD->WORD),count=2] SM[start=prod,len=2] SM[start=dst,len=1]
 }
 
-beat matmul {
+csu matmul {
     ; ---- 初始化 A / B ----
     set SM[0] 1
     set SM[1] 2

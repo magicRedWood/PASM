@@ -33,7 +33,7 @@ results = []
 
 # 简单计算：5 + 3 = 8
 results.append(run_expect("""
-beat main {
+csu main {
     set SM[0] 5
     set SM[1] 3
     CPU[0].OP[ADD] SM[start=0,len=1] SM[start=1,len=1] SM[start=10,len=1]
@@ -42,7 +42,7 @@ beat main {
 
 # 归约：1+2+3+4 = 10
 results.append(run_expect("""
-beat main {
+csu main {
     set SM[0] 1
     set SM[1] 2
     set SM[2] 3
@@ -53,7 +53,7 @@ beat main {
 
 # 控制流：BNEZ 跳转，跳过 SM[1]
 results.append(run_expect("""
-beat main {
+csu main {
     set SM[0] 1
     BNEZ SM[start=0,len=1] done
     set SM[1] 99
@@ -67,7 +67,7 @@ results.append(run_expect("""
 @block add(in a, in b, out c) {
     CPU[0].OP[ADD] SM[start=a,len=1] SM[start=b,len=1] SM[start=c,len=1]
 }
-beat main {
+csu main {
     set SM[5] 5
     set SM[3] 3
     @add(5, 3, 10)
@@ -77,7 +77,7 @@ beat main {
 # self 数据并行：SM[100..103] 加倍 → SM[200..203]
 results.append(run_expect("""
 @@cores(4)
-beat main {
+csu main {
     set SM[100] 1
     set SM[101] 2
     set SM[102] 3
@@ -88,7 +88,7 @@ beat main {
 
 # 浮点：1.5 + 2.5 = 4.0
 results.append(run_expect("""
-beat main {
+csu main {
     set SM[0] 1.5
     set SM[1] 2.5
     CPU[0].OP[FADD] SM[start=0,len=1] SM[start=1,len=1] SM[start=10,len=1]

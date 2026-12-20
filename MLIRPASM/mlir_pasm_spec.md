@@ -2,7 +2,7 @@
 
 > 本文件描述 `PASM/MLIRPASM/` 下按 MLIR dialect 玩法实现的 PASM，
 > 是 `impl/pasm.py`（原始解释器）的**平行探索实现**，用于验证：
-> PASM 的语义（显式内存 + 写独占 + beat 时序 + 纯函数块 + @order_auto）
+> PASM 的语义（显式内存 + 写独占 + csu 时序 + 纯函数块 + @order_auto）
 > 能否在 dialect 风格下无损保留。
 >
 > 实现文件：
@@ -59,10 +59,10 @@ op 名统一为 `pasm.*`，属性即语义。原始语句 → op 映射：
 | `FAA` / `CAS` | `pasm.faa` / `pasm.cas` | `r1/r2(/r3)` |
 | `BARRIER` | `pasm.barrier` | — |
 | `NEXT n` / `HALT` | `pasm.next` / `pasm.halt` | `name` / — |
-| `beat [name] { ... }` | `pasm.beat` | `name`, `order_auto`；region = 指令块 |
+| `csu [name] { ... }` | `pasm.csu` | `name`, `order_auto`, `task_tick_count`, `start_at_offset`；region = 指令块 |
 | `@block name(params) { ... }` | `pasm.block` | `name`, `params`, `outs`；region = 块体 |
 | `@name(args)` | `pasm.call` | `name`, `args` |
-| `@@cores(N)` / `delta_t=...` | `pasm.module` 属性 | `cores` / `delta_t` |
+| `@@cores(N)` | `pasm.module` 属性 | `cores` |
 
 `RegionAttr`（内存区域描述符）：
 
@@ -78,9 +78,9 @@ RegionAttr {
 
 `checker.verify(module)` 依次运行三个检查，逻辑与 `pasm.py` 几乎逐行对应：
 
-1. **写独占（CREW）**：同一 `pasm.beat` 内，两个 op 写 SM 的区域重叠 → 报错；
+1. **写独占（CREW）**：同一 `pasm.csu` 内，两个 op 写 SM 的区域重叠 → 报错；
    `pasm.faa` / `pasm.cas` 豁免。
-2. **@order_auto**：带 `order_auto=true` 的 beat 内，禁止控制流 / 同步 / 原子，
+2. **@order_auto**：带 `order_auto=true` 的 csu 内，禁止控制流 / 同步 / 原子，
    且任意两 op 对同区域的访问仅允许 RAW（前写后读），禁止
    WAR（读后写）、WAW（写写）、in-place。
 3. **@block 纯度**：`pasm.block` 体内禁止硬编码 SM 地址；写 SM 的参数必须是
@@ -97,7 +97,7 @@ RegionAttr {
 
 ```
 pasm.module
-pasm.beat {"name" = "b0", order_auto = true}
+pasm.csu {"name" = "csu0", order_auto = true}
   pasm.set {target = SM[start=0,len=1], value = 1}
   pasm.cp {src = SM[start=0,len=1], dst = SM[start=10,len=1]}
 ```
@@ -127,20 +127,20 @@ pasm.beat {"name" = "b0", order_auto = true}
 
 ### 差异 3：执行语义从「解释器顺序执行」迁移到「lowering pass + 参考解释器」
 
-- 原始 PASM：`pasm.py` 的解释器按 beat 顺序、指令顺序执行，`run()` 产出结果。
+- 原始 PASM：`pasm.py` 的解释器按 csu 顺序、指令顺序执行，`run()` 产出结果。
 - MLIRPASM：`interpreter.py` 提供参考解释器——执行前先做两个 lowering pass
-  （`inline_calls` 内联块调用、`expand_self` 展开核号参数化），再顺序执行 beat。
+  （`inline_calls` 内联块调用、`expand_self` 展开核号参数化），再顺序执行 csu。
   执行语义（内存模型 / 运算单元 `do_op` / 控制流）与 `pasm.py` 逐行一致，
   `test_interpreter.py` 6 个用例（含 call 内联、self 展开、浮点）全部通过。
 - 后果：执行语义在 dialect 风格下**可以等价复现**（差异 3 的正面结论）。但
-  「零耗时假设」「beat 全局同步」这些时序语义的 lowering 保持（如何映射到真实
+  「零耗时假设」「csu 全局同步」这些时序语义的 lowering 保持（如何映射到真实
   硬件）仍是开放问题（与「PRAM→真实硬件」的鸿沟同源）。
 
-### 差异 4：beat 从「语法结构」变为「region op」
+### 差异 4：csu 从「语法结构」变为「region op」
 
-- 原始 PASM：`beat { ... }` 是语法结构，全局同步语义内建于语言。
-- MLIRPASM：`pasm.beat` 是带 region 的 op，region 内 op 满足「同一节拍 + 写独占」。
-- 后果：语义等价（region 即节拍边界），但「全局同步」的语义需要 verifier / lowering
+- 原始 PASM：`csu { ... }` 是语法结构，全局同步语义内建于语言。
+- MLIRPASM：`pasm.csu` 是带 region 的 op，region 内 op 满足「同一时隙 + 写独占」。
+- 后果：语义等价（region 即时隙边界），但「全局同步」的语义需要 verifier / lowering
   显式维持，而非语法自动保证。
 
 ### 差异 5：@block 从「内联宏」变为「function-like op」
@@ -170,7 +170,7 @@ Operation 层，说明「可验证」的核心价值在 dialect 风格下**规�
 「先天可验证」变成「后天可检查」。这是「进入 MLIR 生态」的代价，与之前讨论一致。
 
 **开放问题**：
-1. 执行语义（零耗时、beat 同步）在 lowering 时如何保持？（与 PRAM→硬件同源）
+1. 执行语义（零耗时、csu 同步）在 lowering 时如何保持？（与 PRAM→硬件同源）
 2. self 展开后的跨核写独占检查，应在哪个 pass 做？
 3. 若移植到真正的 LLVM/MLIR（C++ + TableGen ODS），`RegionAttr` 应建模为 dialect
    attribute 还是 `memref` + `memory_space`？（本实现选择 attribute，保留高层语义）

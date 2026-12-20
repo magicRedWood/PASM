@@ -7,11 +7,11 @@ PASM —— 并行汇编语言解释器（v2）
   * 并行指令    PARALLEL.OP[OP(w1,w2->wo),count=N] a b c
   * 标注语法    @name(args)（指令级）/ @@name(args)（文件级）
   * 分号注释    ; 到行尾
-  * 节拍声明    delta_t=1.<unit>（unit ∈ ps / ns / us，缺省 us）
-  * beat 语法   beat[:]{...};  （名字 / 冒号 / 结尾分号均可省略）
+  * 服务契约    @task_tick_count(N)（完成服务 N 个时隙；时隙 = 基准时钟节拍 = 1ps）
+  * csu 语法   csu[:]{...};  （名字 / 冒号 / 结尾分号均可省略）
   * 单一共享内存 SM（无 CPU 私有内存，核号仅通过 self 地址偏移表达）
 
-运行：python pasm.py <file.pasm> [entry_beat]
+运行：python pasm.py <file.pasm> [entry_csu]
 """
 
 import sys
@@ -25,7 +25,7 @@ WORD_MASK = (1 << WORD_BITS) - 1
 
 WIDTH_BITS = {"BYTE": 8, "WORD": 16, "DWORD": 32, "QWORD": 64, "F32": 32}
 WIDTH_MASK = {k: (1 << v) - 1 for k, v in WIDTH_BITS.items()}
-TICK_UNITS = {"ps", "ns", "us"}   # 节拍可选单位（确定性时间模型）
+SLOT_PS = 1   # 一个时隙 = 一个基准时钟节拍，暂定为 1ps（服务契约时间粒度）
 PRIVATE_BASE = 0x100000           # 宏私有临时区起始地址（高地址区，避免与用户 SM 冲突）
 
 # 一元操作码：读一个输入、写一个输出，采用二元形式 OP[op] src dst
@@ -127,12 +127,6 @@ class Annotation:
 
 
 @dataclass
-class DeltaT:
-    value: int
-    unit: str
-
-
-@dataclass
 class Region:
     start: Any            # 起始地址（int 或块参数名 str）
     length: int
@@ -147,17 +141,27 @@ class Stmt:
 
 
 @dataclass
-class Beat:
+class CSU:
     name: str
     stmts: List[Stmt] = field(default_factory=list)        # compute 子块
     copy_stmts: List[Stmt] = field(default_factory=list)   # copy 子块
     io_stmts: List[Stmt] = field(default_factory=list)     # io 子块
     labels: Dict[str, int] = field(default_factory=dict)
     annots: List[Annotation] = field(default_factory=list)
+    task_tick_count: Optional[int] = None   # @task_tick_count(N)：完成服务 N 个时隙（缺省 1）
+    start_at_offset: Optional[int] = None   # @start_at_offset(M)：起始时间偏移 M 个时隙（后置标注，缺省 0）
 
-    def subbeats(self):
+    def sub_units(self):
         """按执行顺序返回三个子块：compute → copy → io。"""
         return (self.stmts, self.copy_stmts, self.io_stmts)
+
+    def task_period(self) -> int:
+        """服务周期（时隙数）：@task_tick_count(N) 标注的 N，缺省 1 个时隙。"""
+        return self.task_tick_count if self.task_tick_count else 1
+
+    def start_offset(self) -> int:
+        """起始时间偏移（时隙数）：@start_at_offset(M) 标注的 M，缺省 0。"""
+        return self.start_at_offset if self.start_at_offset else 0
 
 
 @dataclass
@@ -172,15 +176,13 @@ class Block:
 @dataclass
 class Program:
     file_annots: List[Annotation] = field(default_factory=list)
-    delta_t: Optional[DeltaT] = None
     num_cores: Optional[int] = None
     blocks: Dict[str, Block] = field(default_factory=dict)
-    beats: List[Beat] = field(default_factory=list)
-    delays: List[Tuple[str, int]] = field(default_factory=list)   # (beat 名, delay ps)
+    csus: List[CSU] = field(default_factory=list)
     order: List[str] = field(default_factory=list)
 
-    def by_name(self) -> Dict[str, Beat]:
-        return {b.name: b for b in self.beats}
+    def by_name(self) -> Dict[str, CSU]:
+        return {b.name: b for b in self.csus}
 
 
 # ---------------------------------------------------------------------------
@@ -216,23 +218,16 @@ class Parser:
     def parse_program(self) -> Program:
         prog = Program()
         idx = 0
-        pending_delay = 0
         while self.peek().kind != "eof":
             t = self.peek()
             if t.kind == "punct" and t.val == "@@":
                 prog.file_annots.append(self.parse_annotation(file_level=True))
-            elif t.kind == "ident" and t.val == "delta_t":
-                prog.delta_t = self.parse_delta_t()
-            elif t.kind == "ident" and t.val == "delay":
-                pending_delay = self.parse_delay()
-            elif t.kind == "ident" and t.val == "beat":
-                beat = self.parse_beat(idx)
-                prog.delays.append((beat.name, pending_delay))
-                pending_delay = 0
-                prog.beats.append(beat)
+            elif t.kind == "ident" and t.val == "csu":
+                csu = self.parse_csu(idx)
+                prog.csus.append(csu)
                 idx += 1
             elif t.kind == "punct" and t.val == "@":
-                # 区分 @macro 定义与 @annot* beat 前缀标注
+                # 区分 @macro 定义与 @annot* csu 前缀标注
                 nxt = self.toks[self.i + 1]
                 if nxt.kind == "ident" and nxt.val == "macro":
                     self.next()
@@ -243,25 +238,24 @@ class Parser:
                     annots: List[Annotation] = []
                     while self.peek().kind == "punct" and self.peek().val == "@":
                         annots.append(self.parse_annotation(file_level=False))
-                    beat = self.parse_beat(idx)
-                    beat.annots = annots
-                    prog.delays.append((beat.name, pending_delay))
-                    pending_delay = 0
-                    prog.beats.append(beat)
+                    csu = self.parse_csu(idx)
+                    csu.annots = annots + csu.annots
+                    prog.csus.append(csu)
                     idx += 1
             else:
                 raise SyntaxError(f"line {t.line}: unexpected top-level {t.val!r}")
         for a in prog.file_annots:
             if a.name == "cores" and a.args:
                 prog.num_cores = int(a.args[0])
-        prog.order = [b.name for b in prog.beats]
+        prog.order = [b.name for b in prog.csus]
         prog.blocks = self.blocks
+        for csu in prog.csus:
+            for a in csu.annots:
+                if a.name == "task_tick_count" and a.args:
+                    csu.task_tick_count = int(a.args[0])
+                if a.name == "start_at_offset" and a.args:
+                    csu.start_at_offset = int(a.args[0])
         return prog
-
-    def parse_delay(self) -> int:
-        self.expect("ident", "delay")
-        x = self.parse_imm()   # 整数节拍数（相位偏移）
-        return x
 
     def parse_block(self) -> Block:
         """解析宏定义：name([in|out] params) { [@private name=size] stmts }。"""
@@ -331,41 +325,35 @@ class Parser:
             return float(self.next().val)
         raise SyntaxError(f"line {t.line}: bad annotation arg {t.val!r}")
 
-    def parse_delta_t(self) -> DeltaT:
-        self.expect("ident", "delta_t")
-        self.expect("punct", "=")
-        value = self.parse_imm()
-        self.expect("punct", ".")
-        unit = self.expect("ident").val
-        if value != 1 or unit not in TICK_UNITS:
-            raise SyntaxError(
-                f"line {self.toks[self.i - 1].line}: 节拍只能取 1ps / 1ns / 1us，got {value}.{unit}")
-        return DeltaT(value, unit)
-
-    def parse_beat(self, idx: int) -> Beat:
-        self.expect("ident", "beat")
+    def parse_csu(self, idx: int) -> CSU:
+        self.expect("ident", "csu")
         name = None
         if self.peek().kind == "ident":
             name = self.next().val
-        name = name or f"b{idx}"
+        name = name or f"csu{idx}"
         self.accept("punct", ":")            # 可选冒号
         self.expect("punct", "{")
-        beat = Beat(name)
-        self._parse_beat_statements(beat, beat.stmts)
+        csu = CSU(name)
+        self._parse_csu_statements(csu, csu.stmts)
+        # 后置标注：仅 @start_at_offset(M) 紧跟 '}' 之后
+        while (self.peek().kind == "punct" and self.peek().val == "@"
+               and self.toks[self.i + 1].kind == "ident"
+               and self.toks[self.i + 1].val == "start_at_offset"):
+            csu.annots.append(self.parse_annotation(file_level=False))
         self.accept("punct", ";")            # 可选结尾分号
-        return beat
+        return csu
 
-    def _parse_beat_statements(self, beat: Beat, target: List[Stmt]) -> None:
+    def _parse_csu_statements(self, csu: CSU, target: List[Stmt]) -> None:
         """解析语句直到 '}'。子块关键字 compute/copy/io 切到对应目标列表递归。"""
         while not self.accept("punct", "}"):
             t = self.peek()
             if t.kind == "ident" and t.val in ("compute", "copy", "io"):
                 kw = self.next().val
                 self.expect("punct", "{")
-                subtarget = {"compute": beat.stmts,
-                             "copy": beat.copy_stmts,
-                             "io": beat.io_stmts}[kw]
-                self._parse_beat_statements(beat, subtarget)
+                subtarget = {"compute": csu.stmts,
+                             "copy": csu.copy_stmts,
+                             "io": csu.io_stmts}[kw]
+                self._parse_csu_statements(csu, subtarget)
                 continue
             # 标签：IDENT ':'（记录在当前目标列表中的位置）
             if (self.peek().kind == "ident"
@@ -373,7 +361,7 @@ class Parser:
                     and self.toks[self.i + 1].val == ":"):
                 label = self.next().val
                 self.next()  # ':'
-                beat.labels[label] = len(target)
+                csu.labels[label] = len(target)
                 continue
             target.append(self.parse_stmt())
 
@@ -595,7 +583,7 @@ class Parser:
 class Machine:
     def __init__(self, prog: Program):
         self.prog = prog
-        self.beats = prog.by_name()
+        self.csus = prog.by_name()
         self.order = prog.order
         self.sm: Dict[int, int] = {}
         self.barriers = 0
@@ -678,13 +666,13 @@ class Machine:
     def run(self, entry: Optional[str] = None) -> None:
         cur = entry or (self.order[0] if self.order else None)
         while not self.halted and cur is not None:
-            cur = self.run_beat(cur)
+            cur = self.run_csu(cur)
 
-    def run_beat(self, name: str) -> Optional[str]:
-        beat = self.beats[name]
-        stmts = beat.stmts + beat.copy_stmts + beat.io_stmts
+    def run_csu(self, name: str) -> Optional[str]:
+        csu = self.csus[name]
+        stmts = csu.stmts + csu.copy_stmts + csu.io_stmts
         pc = 0
-        next_beat: Optional[str] = None
+        next_csu: Optional[str] = None
         while pc < len(stmts):
             s = stmts[pc]
             jumped = False
@@ -748,14 +736,14 @@ class Machine:
                     acc = self.do_op(opu, acc, e) & mask_acc
                 self.write_region(dst, [acc & mask_acc])
             elif k == "JMP":
-                pc = self.resolve_label(beat, a[0])
+                pc = self.resolve_label(csu, a[0])
                 jumped = True
             elif k in ("BEZ", "BNEZ"):
                 reg, lbl = a
                 v = self.read_region(reg)[0]
                 cond = (v == 0) if k == "BEZ" else (v != 0)
                 if cond:
-                    pc = self.resolve_label(beat, lbl)
+                    pc = self.resolve_label(csu, lbl)
                     jumped = True
             elif k == "FAA":
                 rd, rs = a
@@ -771,7 +759,7 @@ class Machine:
             elif k == "BARRIER":
                 self.barriers += 1
             elif k == "NEXT":
-                next_beat = a[0]
+                next_csu = a[0]
             elif k == "HALT":
                 self.halted = True
                 return None
@@ -781,15 +769,15 @@ class Machine:
             if not jumped:
                 pc += 1
 
-        if next_beat is not None:
-            return next_beat
+        if next_csu is not None:
+            return next_csu
         idx = self.order.index(name)
         return self.order[idx + 1] if idx + 1 < len(self.order) else None
 
-    def resolve_label(self, beat: Beat, lbl: str) -> int:
-        if lbl not in beat.labels:
-            raise RuntimeError(f"undefined label {lbl} in beat {beat.name}")
-        return beat.labels[lbl]
+    def resolve_label(self, csu: CSU, lbl: str) -> int:
+        if lbl not in csu.labels:
+            raise RuntimeError(f"undefined label {lbl} in csu {csu.name}")
+        return csu.labels[lbl]
 
 
 # ---------------------------------------------------------------------------
@@ -827,8 +815,8 @@ def write_region_of(s: Stmt) -> Optional[Tuple[int, int, str]]:
 def check_write_exclusive(prog: Program) -> List[str]:
     """写独占检查：每个子块内写 SM 区间重叠即报冲突（FAA/CAS 已豁免）。"""
     errors: List[str] = []
-    for beat in prog.beats:
-        for stmts in beat.subbeats():
+    for csu in prog.csus:
+        for stmts in csu.sub_units():
             writes: List[Tuple[int, int, str]] = []
             for s in stmts:
                 # 一元运算禁止 in-place：输入与输出空间不得重叠
@@ -837,7 +825,7 @@ def check_write_exclusive(prog: Program) -> List[str]:
                     if (src.start < dst.start + dst.length
                             and dst.start < src.start + src.length):
                         errors.append(
-                            f"beat '{beat.name}': 一元运算禁止 in-place —— "
+                            f"csu '{csu.name}': 一元运算禁止 in-place —— "
                             f"输入 SM[start={src.start},len={src.length}] 与 "
                             f"输出 SM[start={dst.start},len={dst.length}] 重叠"
                         )
@@ -848,7 +836,7 @@ def check_write_exclusive(prog: Program) -> List[str]:
                 for ws, we, wdesc in writes:
                     if start < we and ws < end:
                         errors.append(
-                            f"beat '{beat.name}': 同时写冲突 —— {desc} 与 {wdesc} 区间重叠"
+                            f"csu '{csu.name}': 同时写冲突 —— {desc} 与 {wdesc} 区间重叠"
                         )
                 writes.append(w)
     return errors
@@ -916,21 +904,21 @@ def check_order_auto(prog: Program) -> List[str]:
     访问依赖仅允许 RAW（依次写入），禁止 in-place / WAR / WAW（循环写入）。
     每个子块独立检查。"""
     errors: List[str] = []
-    for beat in prog.beats:
-        if not is_order_auto(beat.annots):
+    for csu in prog.csus:
+        if not is_order_auto(csu.annots):
             continue
-        for stmts in beat.subbeats():
-            errors.extend(_check_order_auto_stmts(beat, stmts))
+        for stmts in csu.sub_units():
+            errors.extend(_check_order_auto_stmts(csu, stmts))
     return errors
 
 
-def _check_order_auto_stmts(beat: Beat, stmts: List[Stmt]) -> List[str]:
+def _check_order_auto_stmts(csu: CSU, stmts: List[Stmt]) -> List[str]:
     errors: List[str] = []
     for s in stmts:
         if s.kind in ("JMP", "BNEZ", "BEZ", "NEXT", "HALT",
                       "BARRIER", "FAA", "CAS"):
             errors.append(
-                f"beat '{beat.name}': @order_auto 块内不允许 {s.kind}（破坏次序无关性）"
+                f"csu '{csu.name}': @order_auto 块内不允许 {s.kind}（破坏次序无关性）"
             )
     rw = [stmt_reads_writes(s) for s in stmts]
     n = len(stmts)
@@ -942,7 +930,7 @@ def _check_order_auto_stmts(beat: Beat, stmts: List[Stmt]) -> List[str]:
             for w in wi:
                 if regions_overlap(r, w):
                     errors.append(
-                        f"beat '{beat.name}': @order_auto 禁止 in-place —— "
+                        f"csu '{csu.name}': @order_auto 禁止 in-place —— "
                         f"{kind_i} 同时读写 {desc_region(r)}"
                     )
         for j in range(i + 1, n):
@@ -953,7 +941,7 @@ def _check_order_auto_stmts(beat: Beat, stmts: List[Stmt]) -> List[str]:
                 for w2 in wj:
                     if regions_overlap(w1, w2):
                         errors.append(
-                            f"beat '{beat.name}': @order_auto 循环写入（写写）—— "
+                            f"csu '{csu.name}': @order_auto 循环写入（写写）—— "
                             f"{kind_i} 写 {desc_region(w1)} 与 {kind_j} 写 {desc_region(w2)} 重叠"
                         )
             # WAR：前读后写重叠（循环写入）
@@ -961,7 +949,7 @@ def _check_order_auto_stmts(beat: Beat, stmts: List[Stmt]) -> List[str]:
                 for w2 in wj:
                     if regions_overlap(r1, w2):
                         errors.append(
-                            f"beat '{beat.name}': @order_auto 循环写入（读后写）—— "
+                            f"csu '{csu.name}': @order_auto 循环写入（读后写）—— "
                             f"{kind_i} 读 {desc_region(r1)} 与 {kind_j} 写 {desc_region(w2)} 重叠"
                         )
     return errors
@@ -1022,12 +1010,12 @@ def expand_stmt(s: Stmt, blocks: Dict[str, Block], cursor: List[int]) -> List[St
 
 
 def expand_blocks(prog: Program) -> None:
-    """把各 beat 里的宏调用内联展开。"""
+    """把各 csu 里的宏调用内联展开。"""
     cursor = [PRIVATE_BASE]
-    for beat in prog.beats:
-        beat.stmts = [x for s in beat.stmts for x in expand_stmt(s, prog.blocks, cursor)]
-        beat.copy_stmts = [x for s in beat.copy_stmts for x in expand_stmt(s, prog.blocks, cursor)]
-        beat.io_stmts = [x for s in beat.io_stmts for x in expand_stmt(s, prog.blocks, cursor)]
+    for csu in prog.csus:
+        csu.stmts = [x for s in csu.stmts for x in expand_stmt(s, prog.blocks, cursor)]
+        csu.copy_stmts = [x for s in csu.copy_stmts for x in expand_stmt(s, prog.blocks, cursor)]
+        csu.io_stmts = [x for s in csu.io_stmts for x in expand_stmt(s, prog.blocks, cursor)]
 
 
 def block_reads_writes(s: Stmt) -> Tuple[List[Region], List[Region]]:
@@ -1101,8 +1089,8 @@ def check_blocks(prog: Program) -> None:
 
 def check_resolved(prog: Program) -> None:
     """检查展开后无残留的参数引用。"""
-    for beat in prog.beats:
-        for stmts in beat.subbeats():
+    for csu in prog.csus:
+        for stmts in csu.sub_units():
             for s in stmts:
                 for a in s.args:
                     if isinstance(a, Region) and isinstance(a.start, str):
@@ -1123,18 +1111,80 @@ def _expand_self_list(stmts: List[Stmt], n: Optional[int]) -> List[Stmt]:
 
 
 def expand_self(prog: Program) -> None:
-    """把含 self 的指令展开为每条核一份（就地展开到各 beat）。"""
+    """把含 self 的指令展开为每条核一份（就地展开到各 csu）。"""
     n = prog.num_cores
-    for beat in prog.beats:
-        beat.stmts = _expand_self_list(beat.stmts, n)
-        beat.copy_stmts = _expand_self_list(beat.copy_stmts, n)
-        beat.io_stmts = _expand_self_list(beat.io_stmts, n)
+    for csu in prog.csus:
+        csu.stmts = _expand_self_list(csu.stmts, n)
+        csu.copy_stmts = _expand_self_list(csu.copy_stmts, n)
+        csu.io_stmts = _expand_self_list(csu.io_stmts, n)
 
+
+# ---------------------------------------------------------------------------
+# 8. issue06 分析工具（空间 / 计算 / 交换复杂度、紧致性、最短 CSU 周期）
+# ---------------------------------------------------------------------------
+def analyze_complexity(prog: Program) -> Dict[str, int]:
+    """静态分析：空间 / 计算 / 交换复杂度。
+
+    空间复杂度 = 程序使用的 SM 地址空间上界（max 绝对地址 + 长度）；
+    计算复杂度 = 计算指令数（OP / PARALLEL.OP / REDUCE.OP）；
+    交换复杂度 = 拷贝指令数（cp）；
+    返回 dict：{"space": int, "compute": int, "exchange": int}。
+    """
+    space = 0
+    compute = 0
+    exchange = 0
+    for csu in prog.csus:
+        for stmts in csu.sub_units():
+            for s in stmts:
+                k = s.kind
+                if k == "SET_SM":
+                    addr, _val = s.args
+                    space = max(space, addr + 1)
+                elif k == "CP":
+                    exchange += 1
+                    _src, dst = s.args
+                    if isinstance(dst.start, int):
+                        space = max(space, dst.start + dst.length)
+                    if isinstance(_src.start, int):
+                        space = max(space, _src.start + _src.length)
+                elif k in ("OP", "PARALLEL_OP", "REDUCE_OP"):
+                    compute += 1
+                    for a in s.args:
+                        if isinstance(a, Region) and isinstance(a.start, int):
+                            space = max(space, a.start + a.length)
+    return {"space": space, "compute": compute, "exchange": exchange}
+
+
+def analyze_compactness(prog: Program) -> float:
+    """紧致性 = 实际占用的 SM 字数 / 地址跨度（0~1，越高越紧凑）。"""
+    used: set = set()
+    max_addr = 0
+    for csu in prog.csus:
+        for stmts in csu.sub_units():
+            for s in stmts:
+                for a in s.args:
+                    if isinstance(a, Region) and isinstance(a.start, int):
+                        for x in range(a.start, a.start + a.length):
+                            used.add(x)
+                            max_addr = max(max_addr, x + 1)
+                if s.kind == "SET_SM":
+                    addr, _val = s.args
+                    used.add(addr)
+                    max_addr = max(max_addr, addr + 1)
+    if max_addr == 0:
+        return 0.0
+    return len(used) / max_addr
+
+
+def min_csu_period(prog: Program) -> int:
+    """可支持的最短 CSU 周期（时隙数）= 所有 CSU 的 task_period 最小值。"""
+    periods = [c.task_period() for c in prog.csus]
+    return min(periods) if periods else 1
 
 def load(src: str) -> Machine:
     toks = lex(src)
     prog = Parser(toks).parse_program()
-    if not prog.beats:
+    if not prog.csus:
         raise ValueError("empty program")
     check_blocks(prog)
     expand_blocks(prog)
@@ -1145,13 +1195,13 @@ def load(src: str) -> Machine:
         raise RuntimeError("@order_auto 检查失败（块内存在循环写入或不确定性）:\n  " + "\n  ".join(errors))
     errors = check_write_exclusive(prog)
     if errors:
-        raise RuntimeError("写独占检查失败（同一 beat 内 SM 同时写冲突）:\n  " + "\n  ".join(errors))
+        raise RuntimeError("写独占检查失败（同一 csu 内 SM 同时写冲突）:\n  " + "\n  ".join(errors))
     return Machine(prog)
 
 
 def main(argv: List[str]) -> int:
     if len(argv) < 2:
-        print("usage: python pasm.py <file.pasm> [entry_beat]")
+        print("usage: python pasm.py <file.pasm> [entry_csu]")
         return 1
     with open(argv[1], "r", encoding="utf-8") as f:
         src = f.read()
@@ -1159,13 +1209,11 @@ def main(argv: List[str]) -> int:
     entry = argv[2] if len(argv) > 2 else None
     m.run(entry)
     print("halted. barriers =", m.barriers)
-    if m.prog.delta_t:
-        print(f"delta_t = {m.prog.delta_t.value}.{m.prog.delta_t.unit}")
-    for name, d in m.prog.delays:
-        if d:
-            print(f"delay {d} -> beat '{name}'")
     for a in m.prog.file_annots:
         print(f"@@{a.name}({', '.join(map(str, a.args))})")
+    for csu in m.prog.csus:
+        if csu.task_tick_count:
+            print(f"@task_tick_count({csu.task_tick_count}) -> csu '{csu.name}'")
     print("SM[0..15] =", [m.rd_sm(i) for i in range(16)])
     return 0
 

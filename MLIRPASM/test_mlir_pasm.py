@@ -32,7 +32,7 @@ results = []
 # 合法：不同地址纯写（order_auto）
 results.append(check("""
 @order_auto(true)
-beat setup {
+csu setup {
     set SM[0] 1
     set SM[1] 2
     set SM[3] 3
@@ -43,7 +43,7 @@ beat setup {
 # 合法：RAW 依次写入链（order_auto）
 results.append(check("""
 @order_auto(true)
-beat chain {
+csu chain {
     set SM[0] 5
     CPU[0].OP[ADD] SM[start=0,len=1] SM[start=1,len=1] SM[start=2,len=1]
     cp SM[start=2,len=1] SM[start=10,len=1]
@@ -53,7 +53,7 @@ beat chain {
 # 非法：循环写入（交换，触发 WAR）
 results.append(check("""
 @order_auto(true)
-beat swap {
+csu swap {
     CPU[0].OP[ADD] SM[start=0,len=1] SM[start=1,len=1] SM[start=2,len=1]
     CPU[0].OP[ADD] SM[start=2,len=1] SM[start=1,len=1] SM[start=0,len=1]
 }
@@ -62,7 +62,7 @@ beat swap {
 # 非法：写写冲突 WAW
 results.append(check("""
 @order_auto(true)
-beat bad_waw {
+csu bad_waw {
     set SM[0] 1
     set SM[0] 2
 }
@@ -71,7 +71,7 @@ beat bad_waw {
 # 非法：in-place
 results.append(check("""
 @order_auto(true)
-beat bad_inplace {
+csu bad_inplace {
     cp SM[start=0,len=2] SM[start=0,len=2]
 }
 """, False, "非法：in-place"))
@@ -79,26 +79,26 @@ beat bad_inplace {
 # 非法：控制流
 results.append(check("""
 @order_auto(true)
-beat bad_flow {
+csu bad_flow {
     set SM[0] 1
     HALT
 }
 """, False, "非法：控制流 HALT"))
 
-# 写独占：同 beat 写 SM 重叠（无 order_auto 也检查）
+# 写独占：同 csu 写 SM 重叠（无 order_auto 也检查）
 results.append(check("""
-beat wconflict {
+csu wconflict {
     set SM[0] 1
     set SM[0] 2
 }
-""", False, "写独占：同 beat 写 SM 重叠"))
+""", False, "写独占：同 csu 写 SM 重叠"))
 
 # 块纯度：硬编码 SM 地址
 results.append(check("""
 @block bad(in a, out b) {
     set SM[100] 1
 }
-beat { }
+csu { }
 """, False, "块纯度：硬编码 SM 地址"))
 
 # 块纯度：写非 out 参数
@@ -106,7 +106,7 @@ results.append(check("""
 @block bad(in a) {
     cp SM[start=0,len=1] SM[start=a,len=1]
 }
-beat { }
+csu { }
 """, False, "块纯度：写非 out 参数"))
 
 # 合法：块定义正确（in/out 方向正确，走参数）
@@ -114,12 +114,12 @@ results.append(check("""
 @block add_step(in a, in b, out c) {
     CPU[0].OP[ADD] SM[start=a,len=1] SM[start=b,len=1] SM[start=c,len=1]
 }
-beat { }
+csu { }
 """, True, "合法：块定义正确"))
 
-# 无标注 beat：不检查 order_auto（有依赖也放行，但写独占仍检查）
+# 无标注 csu：不检查 order_auto（有依赖也放行，但写独占仍检查）
 results.append(check("""
-beat normal {
+csu normal {
     set SM[0] 1
     cp SM[start=0,len=1] SM[start=10,len=1]
 }

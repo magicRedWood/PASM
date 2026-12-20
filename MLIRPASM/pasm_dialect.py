@@ -15,7 +15,7 @@ PASM dialect：op 定义、构造辅助、读写区域提取。
   FAA / CAS          →  pasm.faa / pasm.cas
   BARRIER            →  pasm.barrier
   NEXT / HALT        →  pasm.next / pasm.halt
-  beat {...}         →  pasm.beat {name, order_auto} (region)
+  csu {...}         →  pasm.csu {name, order_auto} (region)
   @block name(...)   →  pasm.block {name, params, outs} (function-like region)
   @name(args)        →  pasm.call {name, args}
 """

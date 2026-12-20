@@ -29,7 +29,7 @@ results = []
 # 合法：不同地址的纯写（完全独立）
 results.append(check("""
 @order_auto(true)
-beat setup {
+csu setup {
     set SM[0] 1
     set SM[1] 2
     set SM[3] 3
@@ -40,7 +40,7 @@ beat setup {
 # 合法：RAW 依次写入链（set -> OP -> cp）
 results.append(check("""
 @order_auto(true)
-beat chain {
+csu chain {
     set SM[0] 5
     OP[ADD] SM[start=0,len=1] SM[start=1,len=1] SM[start=2,len=1]
     cp SM[start=2,len=1] SM[start=10,len=1]
@@ -51,7 +51,7 @@ beat chain {
 results.append(check("""
 @@cores(4)
 @order_auto(true)
-beat fill {
+csu fill {
     cp SM[start=100+self,len=1] SM[start=200+self,len=1]
 }
 """, True, "合法：self 数据并行独立写入"))
@@ -59,7 +59,7 @@ beat fill {
 # 非法：交换（循环写入，触发 WAR）
 results.append(check("""
 @order_auto(true)
-beat swap {
+csu swap {
     OP[ADD] SM[start=0,len=1] SM[start=1,len=1] SM[start=2,len=1]
     OP[ADD] SM[start=2,len=1] SM[start=1,len=1] SM[start=0,len=1]
 }
@@ -68,7 +68,7 @@ beat swap {
 # 非法：写写冲突（WAW）
 results.append(check("""
 @order_auto(true)
-beat bad_waw {
+csu bad_waw {
     set SM[0] 1
     set SM[0] 2
 }
@@ -77,7 +77,7 @@ beat bad_waw {
 # 非法：读后写（WAR）
 results.append(check("""
 @order_auto(true)
-beat bad_war {
+csu bad_war {
     cp SM[start=0,len=1] SM[start=5,len=1]
     set SM[0] 9
 }
@@ -86,7 +86,7 @@ beat bad_war {
 # 非法：in-place（cp 源与目标重叠）
 results.append(check("""
 @order_auto(true)
-beat bad_inplace {
+csu bad_inplace {
     cp SM[start=0,len=2] SM[start=0,len=2]
 }
 """, False, "非法：in-place"))
@@ -94,7 +94,7 @@ beat bad_inplace {
 # 非法：控制流 HALT
 results.append(check("""
 @order_auto(true)
-beat bad_flow {
+csu bad_flow {
     set SM[0] 1
     HALT
 }
@@ -103,7 +103,7 @@ beat bad_flow {
 # 非法：BARRIER
 results.append(check("""
 @order_auto(true)
-beat bad_barrier {
+csu bad_barrier {
     set SM[0] 1
     BARRIER
 }
@@ -111,7 +111,7 @@ beat bad_barrier {
 
 # 无标注：不检查（有依赖也放行）
 results.append(check("""
-beat normal {
+csu normal {
     set SM[0] 1
     cp SM[start=0,len=1] SM[start=10,len=1]
 }
@@ -120,7 +120,7 @@ beat normal {
 # @order_auto(false)：显式关闭，不检查
 results.append(check("""
 @order_auto(false)
-beat off {
+csu off {
     set SM[0] 1
     cp SM[start=0,len=1] SM[start=10,len=1]
 }

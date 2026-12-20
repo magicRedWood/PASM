@@ -1,8 +1,7 @@
 @@inc_ver(1.0)
-delta_t=1.us
 
-; 演示 PASM v2 新特性：标注、注释、并行指令、beat 新语法（单一共享内存 SM）
-beat main {
+; 演示 PASM v2 新特性：标注、注释、并行指令、csu 新语法（单一共享内存 SM）
+csu main {
     ; ---- 标量加法：SM[2] = SM[0] + SM[1] ----
     @rearrange(false)
     set SM[0] 10
@@ -26,8 +25,8 @@ beat main {
     NEXT second
 }
 
-; beat 新语法：带冒号与结尾分号
-beat second: {
+; csu 新语法：带冒号与结尾分号
+csu second: {
     set SM[3] 99
 
     ; ---- 浮点演示：SM[5] = 1.5 + 2.5 = 4.0 ----

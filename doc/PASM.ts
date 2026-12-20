@@ -5,7 +5,7 @@
 机器模型，机器由共享内存和CPU核构成。
 其中共享内存是连续的空间，其容量无限制。
 cpu核数量无限制。
-各cpu采取统一时钟节拍信号。
+各cpu采取统一时隙信号（一个时隙=一个基准时钟节拍，暂定为1ps）。
 基本运算方式为cpu直接读写共享内存，
 cpu从共享内存读操作数，计算，
 将结果写回共享内存。
@@ -37,15 +37,14 @@ set SM[1024] 0x03
 
 内置的指令
 
-逐个节拍进行编程
-delta_t=1.us
-beat:{
+逐个时隙进行编程
+csu:{
 set SM[1024] 0x01
 OP[ADD] SM[start=0x0110,len=1] SM[start=0x0111,len=1] SM[start=0x0112,len=1]
 	
 };
 
-beat:{
+csu:{
 set SM[1024] 0x01
 OP[ADD] SM[start=0x0110,len=1] SM[start=0x0111,len=1] SM[start=0x0112,len=1]
 	

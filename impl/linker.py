@@ -9,7 +9,7 @@
     output = merged.pasm
 
     [module lib1.pasm]
-    time_offset = 1500        ; 该模块 beat 相位偏移（整数节拍数）
+    time_offset = 1500        ; 该模块整体时间偏移（整数时隙数）
     addr_offset = 0x10000     ; 该模块所有 SM 地址整体偏移（重定位）
 
 用法：python linker.py <PASMfile>
@@ -20,7 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pasm
-from pasm import Program, Beat, Stmt, Region, Block
+from pasm import Program, CSU, Stmt, Region, Block
 
 # ---------------------------------------------------------------------------
 # 1. 链接配置解析
@@ -139,8 +139,6 @@ def unparse_program(prog: Program) -> str:
     for a in prog.file_annots:
         args = ", ".join(str(x) for x in a.args)
         lines.append(f"@@{a.name}({args})")
-    if prog.delta_t:
-        lines.append(f"delta_t={prog.delta_t.value}.{prog.delta_t.unit}")
     for name, block in prog.blocks.items():
         param_strs = []
         for p in block.params:
@@ -156,25 +154,26 @@ def unparse_program(prog: Program) -> str:
         lines.append("}")
         lines.append("")
     # 子块：compute 直接写，copy/io 用显式子块
-    delay_map = dict(prog.delays)
-    for beat in prog.beats:
-        d = delay_map.get(beat.name, 0)
-        if d:
-            lines.append(f"delay {d}")
-        lines.append(f"beat {beat.name} {{")
-        for s in beat.stmts:
+    for csu in prog.csus:
+        if csu.task_tick_count:
+            lines.append(f"@task_tick_count({csu.task_tick_count})")
+        lines.append(f"csu {csu.name} {{")
+        for s in csu.stmts:
             lines.append("    " + unparse_stmt(s))
-        if beat.copy_stmts:
+        if csu.copy_stmts:
             lines.append("    copy {")
-            for s in beat.copy_stmts:
+            for s in csu.copy_stmts:
                 lines.append("        " + unparse_stmt(s))
             lines.append("    }")
-        if beat.io_stmts:
+        if csu.io_stmts:
             lines.append("    io {")
-            for s in beat.io_stmts:
+            for s in csu.io_stmts:
                 lines.append("        " + unparse_stmt(s))
             lines.append("    }")
-        lines.append("}")
+        if csu.start_at_offset:
+            lines.append(f"}} @start_at_offset({csu.start_at_offset})")
+        else:
+            lines.append("}")
     return "\n".join(lines) + "\n"
 
 
@@ -201,9 +200,9 @@ def relocate_stmt(s: Stmt, off: int) -> Stmt:
 
 def relocate_program(prog: Program, off: int) -> None:
     """把 prog 里所有 SM 绝对地址加 off（就地）。"""
-    for beat in prog.beats:
+    for csu in prog.csus:
         for attr in ("stmts", "copy_stmts", "io_stmts"):
-            lst = getattr(beat, attr)
+            lst = getattr(csu, attr)
             for i, s in enumerate(lst):
                 lst[i] = relocate_stmt(s, off)
     for block in prog.blocks.values():
@@ -229,7 +228,7 @@ def link(cfg: LinkConfig, base_dir: str = ".") -> Program:
     parser = pasm.Parser(pasm.lex(main_src))
     parser.blocks = {n: Block(n, [], [], []) for n in all_names}
     main_prog = parser.parse_program()
-    main_beat_names = {b.name for b in main_prog.beats}
+    main_csu_names = {b.name for b in main_prog.csus}
     for mfile, toff, aoff in cfg.modules:
         mpath = os.path.join(base_dir, mfile)
         mprog = pasm.Parser(pasm.lex(open(mpath, encoding="utf-8").read())).parse_program()
@@ -239,18 +238,18 @@ def link(cfg: LinkConfig, base_dir: str = ".") -> Program:
         # 宏定义合并（覆盖占位）
         for name, blk in mprog.blocks.items():
             main_prog.blocks[name] = blk
-        # beat 名冲突检测
-        for b in mprog.beats:
-            if b.name in main_beat_names:
-                raise ValueError(f"链接冲突：beat '{b.name}' 在主文件与模块 '{mfile}' 中重名")
-            main_beat_names.add(b.name)
-        # beat 拼接：模块第一个 beat 前加 time_offset 的 delay
-        if mprog.beats:
+        # csu 名冲突检测
+        for b in mprog.csus:
+            if b.name in main_csu_names:
+                raise ValueError(f"链接冲突：csu '{b.name}' 在主文件与模块 '{mfile}' 中重名")
+            main_csu_names.add(b.name)
+        # csu 拼接：time_offset（时隙数）设为模块第一个 csu 的起始时间偏移
+        if mprog.csus:
             if toff:
-                main_prog.delays.append((mprog.beats[0].name, toff))
-            for b in mprog.beats:
-                main_prog.beats.append(b)
-    main_prog.order = [b.name for b in main_prog.beats]
+                mprog.csus[0].start_at_offset = toff
+            for b in mprog.csus:
+                main_prog.csus.append(b)
+    main_prog.order = [b.name for b in main_prog.csus]
     return main_prog
 
 
@@ -266,7 +265,7 @@ def main(argv):
     prog = link(cfg, base_dir)
     with open(os.path.join(base_dir, cfg.output), "w", encoding="utf-8") as f:
         f.write(unparse_program(prog))
-    print(f"linked -> {cfg.output}  ({len(prog.beats)} beats, {len(prog.blocks)} blocks)")
+    print(f"linked -> {cfg.output}  ({len(prog.csus)} csus, {len(prog.blocks)} blocks)")
     return 0
 
 
