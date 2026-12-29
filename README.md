@@ -4,6 +4,8 @@ PASM（Parallel ASseMbly）是一种定制的**并行汇编语言**，定位为�
 
 它的价值主张不是「跑得更快」，而是**可形式化验证 + 硬件无关 + 时间确定**：并行正确性被写进语言本身，变换（重排 / 融合 / 并行化）的等价性可证，时间行为可静态分析。
 
+> **实现状态**：语言已重构为 **TB/MB 时空模型**（见 `notes/note3.md`、`notes/note4.md`），当前工具链为 **Go 实现**（`go/`：`cc` 检查+链接、`emulator` 仿真）。`impl/`（Python）与 `MLIRPASM/` 为**旧版，逐步废弃中**，仅作对照、不再新增特性。
+
 ## 为什么是 PASM
 
 - **写独占是语言定律**：同一 CSU 子块内每个存储区至多被写一次（CREW），违反即加载期报错——你写不出数据竞争的程序。
@@ -37,7 +39,18 @@ PASM（Parallel ASseMbly）是一种定制的**并行汇编语言**，定位为�
 
 ## 快速开始
 
-要求 Python 3（仅用标准库，无第三方依赖）。
+**当前工具链（Go）**，要求 Go 1.27+：
+
+```console
+$ cd go
+$ go build -o bin/cc ./cmd/cc
+$ go build -o bin/emulator ./cmd/emulator
+$ ./bin/emulator sample/add.pasm
+$ ./bin/cc check sample/scale.spec sample/scale.impl
+$ ./bin/cc link sample/macro_main.pasm sample/macro_lib.pasm -o sample/merged.pasm
+```
+
+**旧版（Python，已废弃，仅对照）**：
 
 ```console
 $ python impl/pasm.py impl/example.pasm

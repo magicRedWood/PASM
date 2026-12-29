@@ -1,0 +1,6 @@
+main = link_main.pasm
+output = linked.pasm
+
+[module link_mod.pasm]
+time_offset = 100
+addr_offset = 0x1000

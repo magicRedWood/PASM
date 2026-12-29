@@ -1,0 +1,5 @@
+@macro scale IN view[a:DWORD, k:DWORD] OUT view[c:DWORD] TB[len=0] {
+    @private full = view[prod:DWORD, ovf:FLAG]
+    TB[start=0,len=0] MUL.DWORD IN MB[IN] OUT MB[full]
+    TB[start=0,len=0] cp IN MB[full.prod] OUT MB[OUT]
+}

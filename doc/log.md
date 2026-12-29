@@ -353,3 +353,36 @@ PASM 定位为并行汇编语言，作为中间层 / 目标层语言，便于进
 - 测试：`test_mlir_pasm.py` 17/17、`test_interpreter.py` 10/10 通过；
   `MLIRPASM/interpreter.py` 跑 `impl/example.pasm` / `example_orderauto.pasm` / `sample/matmul_macro.pasm`
   输出与 `impl/pasm.py` 逐字节一致。
+
+---
+
+## 2026-12-25
+
+### note3 落地：TB/MB 时空重构 + Go 工具链（cc/emulator）
+
+- 依据 `notes/note3.md`（TB/MB 重构 + Go 工具链）与 `notes/note4.md`（落地设计）实现 Go 工具链 MVP；
+- 语言模型变化：`TB[start=t,len=n]`（τ=1ns，读上升沿/写下降沿/`len=0` 零时）**取代** CSU/时隙/compute-copy-io 子块；
+  `MB`（字节寻址，`len` 隐含位宽 1/2/4/8 字节）**取代** SM（32 位字寻址）；
+  指令改 `OP[op] IN MB... OUT MB...` 显式 IN/OUT，`cp IN .. OUT ..`、`set <const> OUT ..`；
+- 执行语义形式化：读时刻 `r=start`、提交时刻 `c=start+len`，读到的值 =「`c ≤ r` 的写中最新者」——
+  该规则统一「零时串行链可见（c=r）」与「同 TB 并行读旧值（c>r）」，是 emulator 的确定性模型；
+- 写独占时空化：同一提交时刻写重叠区间 → 冲突（取代旧「每子块单写」）；
+- spec/impl 双格式：`@@spec` 声明宏签名（OP + IN/OUT 位宽 + TB len），impl 提供 body，cc 校验一致性；
+- 宏调用镜像签名：`@name IN MB[...] ... OUT MB[...]`，实参按 IN/OUT 顺序绑定符号参数，`@private` 分配独立地址；
+- Go 实现：`go/internal/pasm`（token/lexer/ast/parser/expand/checker/emulator/unparse）、
+  `go/cmd/cc`（check + link）、`go/cmd/emulator`（仿真）；`go test` 全绿，示例 add/scale.spec-impl/macro_main+lib 端到端跑通；
+- MVP 暂缓（note4 §6）：PARALLEL/REDUCE/self/控制流/原子同步/order_auto/时空对齐链接；
+- 旧 Python `impl/`、`MLIRPASM/` 保留为旧版对照，未改动。
+
+### 补齐暂缓特性 + f64 + 大范围机动 + Python 逐步废弃
+
+- 开发哲学新增「大范围机动」：目标明确则全力纵深、不明确则广泛探索（`Philosophy.md` §9）；
+- Python `impl/`、`MLIRPASM/` 标记**逐步废弃**（各加 `DEPRECATED.md` + README 横幅），不再新增特性，后续移除；
+- Go 工具链补齐暂缓特性：**f64**（`len=8` 浮点算术/比较/转换）、**PARALLEL.OP/REDUCE.OP**（元素宽 = len/count）、
+  **self/@@cores**（`MB[start=base+self]` 展开为核 0..N-1）、**控制流** JMP/BEZ/BNEZ/HALT、**原子/同步** FAA/CAS/BARRIER、
+  **@order_auto**（文件级 + RAW-only 检查）、**跨文件时空对齐链接**（`cc link -f PASMfile`，time_offset/addr_offset）；
+- **emulator 执行模型改为 PC 序**（控制流改程序计数器），TB 提供读时刻 r=start / 提交时刻 c=start+len 的数据可见性；
+- **写独占规则修订**：仅在「同在非零时间块（len>0）且同一提交时刻写重叠」时判同时写冲突——len=0 是伪零时串行、
+  重复写为顺序复用（循环合法性的前提）；
+- **时空对齐链接在 TB 模型下退化**为「加时间/地址偏移 + 拼接」——note2 矛盾 3（CSU 序列拼接语义错误）随之化解；
+- 测试全绿；示例 add / scale(spec/impl) / loop / link（PASMfile）端到端跑通。
